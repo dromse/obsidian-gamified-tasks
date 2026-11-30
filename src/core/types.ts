@@ -177,6 +177,7 @@ export type Task = {
      * Group task tag.
      */
     group?: string;
+    due?: string;
 
     /**
      * Information about conditions
