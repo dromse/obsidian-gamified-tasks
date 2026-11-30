@@ -19,6 +19,7 @@ import {
 import { sortBy } from "@utils/sort";
 import { TFile } from "obsidian";
 import React from "react";
+import { auditTasks } from "@utils/task";
 
 type Result = {
 	tasks: Array<Task>;
@@ -34,16 +35,16 @@ export default function useWatchUITaskList(): Result {
 	const sorting = useSorting();
 	const filters = useFilters();
 	const settings = useSettings()!;
-	const { historyRows } = useHistory();
+	const { historyRows, addHistoryRow } = useHistory();
 
 	const { workspace } = useApp()!;
-	const { resetRecurringTask } = useEditTasks();
+	const { updateTask } = useEditTasks();
 
 	const forceUpdateUITaskList = (): void => setShouldUpdateUI(prev=>!prev)
 
-	function getTodayTasks(tasks: ReadonlyArray<Task>): Array<Task> {
+	async function getTodayTasks(tasks: ReadonlyArray<Task>): Promise<Array<Task>> {
 		const toShowTodayTasks = tasks.filter(byToday(historyRows));
-		toShowTodayTasks.map((task) => resetRecurringTask(task));
+		await auditTasks(toShowTodayTasks, historyRows, updateTask, addHistoryRow);
 
 		return toShowTodayTasks;
 	}
@@ -101,35 +102,34 @@ export default function useWatchUITaskList(): Result {
 	 */
 	function watchUITaskList(): void {
 		React.useEffect(() => {
-			const tasksJSON = sessionStorage.getItem(
-				GamifiedTasksConstants.sessionTasks,
-			);
+			const loadTasks = async (): Promise<void> => {
+				const tasksJSON = sessionStorage.getItem(
+					GamifiedTasksConstants.sessionTasks,
+				);
 
-			if (tasksJSON) {
-				const tasksInVanilla: Array<Task> = JSON.parse(tasksJSON);
+				if (tasksJSON) {
+					const tasksInVanilla: Array<Task> = JSON.parse(tasksJSON);
 
-				if (filters.recur.value) {
-					const allRecurringTasks = tasksInVanilla.filter(byRecurrance);
-					const todayTasks = getTodayTasks(allRecurringTasks);
-					const filteredList = filterAndSortTasks(todayTasks);
+					if (filters.recur.value) {
+						const allRecurringTasks = tasksInVanilla.filter(byRecurrance);
+						const todayTasks = await getTodayTasks(allRecurringTasks);
+						const filteredList = filterAndSortTasks(todayTasks);
 
-					setTasks(filteredList);
-				} else if (filters?.showByCondition.value) {
-					filterBySuccessCondition(tasksInVanilla).then(
-						(tasksBySuccessCondition) => {
-							const filteredTasks = filterAndSortTasks(
-								tasksBySuccessCondition,
-							);
+						setTasks(filteredList);
+					} else if (filters?.showByCondition.value) {
+						const tasksBySuccessCondition = await filterBySuccessCondition(tasksInVanilla);
+						const filteredList = filterAndSortTasks(tasksBySuccessCondition);
 
-							setTasks(filteredTasks);
-						},
-					);
-				} else {
-					const filteredList = filterAndSortTasks(tasksInVanilla);
+						setTasks(filteredList);
+					} else {
+						const filteredList = filterAndSortTasks(tasksInVanilla);
 
-					setTasks(filteredList);
+						setTasks(filteredList);
+					}
 				}
-			}
+			};
+
+			loadTasks();
 
 			const handleActiveFile = (): void => {
 				const tFile = workspace.getActiveFile();

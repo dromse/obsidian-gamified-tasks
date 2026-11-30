@@ -7,6 +7,8 @@ import { isOutOfScope } from "./check";
 import { getDailyNotePath } from "./file";
 import { logger } from "./logger";
 import { formatCoins } from "./string";
+import { getEffectiveStatus, EffectiveStatus } from "./effective-status";
+import { HistoryRow } from "@hooks/useHistory";
 
 /** Parse all occurance of task line in `file` content and then returns task list */
 export function parseTasksFromFile(file: RawFile): Array<Task> {
@@ -37,10 +39,10 @@ export function parseTasksFromFile(file: RawFile): Array<Task> {
  * @returns {Task[]} all tasks in files
  *
  * @example
- * const files = [{ tFile: {...}: TFile, content: ['- [ ] one simple task'] }]
+ * const files = [{ tFile: {...}: TFile, content: ['- [ ] one simple task'] }, { tFile: {...}: TFile, content: ['- [ ] two simple task'] }]
  *
- * const tasks = parseTasks(files)
- * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }]
+ * parseTasks(files)
+ * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }, { tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] two simple task', body: '- [ ] two simple task' }]
  */
 export function parseTasks(files: Array<RawFile>): Array<Task> {
     const tasks = files.reduce(
@@ -287,4 +289,33 @@ export const executeCondition = async (task: Task): Promise<boolean> => {
     }
 
     return false;
+};
+
+/**
+ * Performs an audit of all tasks to handle missed deadlines and stale recurring tasks.
+ */
+export const auditTasks = async (
+	tasks: Array<Task>,
+	history: Array<HistoryRow>,
+	updateTask: (task: Task, newTask: Task, opts?: any) => Promise<void>,
+	addHistoryRow: (row: { title: string; change: number; type?: string }) => Promise<void>,
+): Promise<void> => {
+	for (const task of tasks) {
+		const effectiveStatus = getEffectiveStatus(task, history);
+
+		if (effectiveStatus === "missed") {
+			// 1. Log failure in history
+			await addHistoryRow({
+				title: task.body,
+				change: 0,
+				type: "missed_deadline",
+			});
+
+			// 2. Reset to doing
+			await updateTask(task, { ...task, status: "doing" });
+		} else if (effectiveStatus === "stale") {
+			// Reset to doing
+			await updateTask(task, { ...task, status: "doing" });
+		}
+	}
 };

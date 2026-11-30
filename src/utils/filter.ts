@@ -4,6 +4,7 @@ import { GamifiedTasksSettings } from "@types";
 import { Workspace } from "obsidian";
 import { generatePastDaysArray, getAmountOfPastDays } from "./date";
 import { executeCondition } from "./task";
+import { getEffectiveStatus } from "./effective-status";
 
 /**
  * Use currying to set search filter and return callback to call in filter
@@ -91,6 +92,16 @@ export const byToday =
 				return true;
 			}
 
+			if (task.due) {
+				const effectiveStatus = getEffectiveStatus(task, historyRows);
+				return (
+					effectiveStatus === "doing" ||
+					effectiveStatus === "missed" ||
+					effectiveStatus === "stale" ||
+					effectiveStatus === "todo"
+				);
+			}
+
 			if (!task.every) {
 				return false;
 			}
@@ -123,7 +134,7 @@ export const byToday =
 		};
 
 export const byRecurrance = (task: Task): boolean =>
-	task.every ? true : false;
+	task.every || task.due ? true : false;
 
 /**
  * Filter tasks with condition by success condition.
@@ -145,7 +156,7 @@ export const filterBySuccessCondition = async (
 				return acc;
 			}
 
-			return acc;
+			return Promise.resolve(acc);
 		},
 		Promise.resolve([]),
 	);

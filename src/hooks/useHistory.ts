@@ -16,6 +16,7 @@ export type HistoryRow = {
 export type AddHistoryRowType = {
 	change: number;
 	title: string;
+	type?: string;
 };
 
 export type UseHistoryReturn = {
@@ -49,8 +50,10 @@ export default function useHistory(): UseHistoryReturn {
 	async function addHistoryRow({
 		change,
 		title,
+		type,
 	}: AddHistoryRowType): Promise<void> {
-		const rowStr = `${change} | ${title} | ${getCurrentDateWithTime()}\n`;
+		const displayTitle = type ? `[${type}] ${title}` : title;
+		const rowStr = `${change} | ${displayTitle} | ${getCurrentDateWithTime()}\n`;
 
 		if (historyFile) {
 			await vault.process(historyFile, (data) =>
@@ -98,14 +101,14 @@ function calcBalance(history: Array<HistoryRow>): number {
 
 /**
  * Parse history from string which represents full file content
- * @param {string} content - full content with `'\n'` delimeters.
+ * @param {string} content - full content with `\n` delimeters.
  *
  * @example
  * Parse
  * - Line in file: +1 | do a push up | 2024-01-01 12:00 -> { title: 'do a push up', change: 1, date: "2024-01-01 12:00" }
+ * - Line in file: -1 | [missed_deadline] Task | 2024-01-01 12:00 -> { title: '[missed_deadline] Task', change: -1, date: "2024-01-01 12:00" }
  */
 export function parseHistory(content: string): Array<HistoryRow> {
-    // Example line: +1 | do a push up | 2024-01-01 12:00
     // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$
     const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/;
     const lines = getFileLines(content);
