@@ -9,7 +9,9 @@ export default function NoteFilter(): React.JSX.Element {
 	const [inputValue, setInputValue] = useState(note.value);
 
 	const handleClick = (): void => {
-		note.setValue(inputValue);
+		// Trim only when applying: trimming on every keystroke drops the space just typed,
+		// so paths like "My Notes/Todo" could not be typed (#106).
+		note.setValue(inputValue.trim());
 	};
 
 	return (
@@ -24,7 +26,7 @@ export default function NoteFilter(): React.JSX.Element {
 					id="noteFilter"
 					placeholder="path/to/note"
 					value={inputValue ? inputValue : ""}
-					onChange={(e) => setInputValue(e.currentTarget.value.trim())}
+					onChange={(e) => setInputValue(e.currentTarget.value)}
 					disabled={shouldShowCurrentNoteTasks.value}
 				/>
 
