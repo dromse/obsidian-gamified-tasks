@@ -55,11 +55,15 @@ const TRACKED_DAILY = [row('deadline_tracked', '2026-11-28 09:00', 'day')];
 
 const stamp = (date: string, time: string): string => `✅ [[${date}|${date} | ${time}]]`;
 
-/** Ledger rows of an assessment as plain strings, e.g. `missed_deadline x2 @ 2026-12-01 23:59`. */
+/**
+ * Ledger rows of an assessment as plain strings: `missed_deadline x2 @ <deadline>` for
+ * met/missed rows, `deadline_tracked <schedule> @ <now>` for tracking rows.
+ */
 const rowsOf = (t: Task, history: HistoryRow[], now = NOW): string[] =>
-  assessDeadline(t, history, { now }).rows.map(
-    (r) => `${r.type}${r.detail ? ' ' + r.detail : ''} @ ${r.date.format(FMT)}`,
-  );
+  assessDeadline(t, history, { now }).rows.map((r) => {
+    const detail = r.type === 'deadline_tracked' ? ` ${r.detail}` : (r.count ?? 1) > 1 ? ` x${r.count}` : '';
+    return `${r.type}${detail} @ ${r.date.format(FMT)}`;
+  });
 
 describe('schedule syntax', () => {
   it('parses #every/ periods with an optional interval', () => {
@@ -308,6 +312,16 @@ describe('assessDeadline', () => {
     assert.deepStrictEqual(r.rows.map((x) => x.type), ['deadline_met']);
   });
 
+  it('ignores the history fallback when the latest row is a return', () => {
+    const t = task({ status: 'done' });
+    const history = [
+      ...TRACKED_FRI,
+      { title: 'Task', change: 4, date: '2026-11-26 18:00' },
+      { title: 'Task', change: -4, date: '2026-11-26 19:00' },
+    ];
+    assert.deepStrictEqual(assessDeadline(t, history, { now: NOW }), { status: 'done', rows: [], reset: false });
+  });
+
   it('logs nothing once the previous deadline is recorded', () => {
     assert.strictEqual(getEffectiveStatus(task(), [...TRACKED_FRI, row('missed_deadline', PREV_FRI)], { now: NOW }), 'todo');
   });
@@ -398,22 +412,29 @@ describe('auditTasks', () => {
   /** A 4-point task tagged `#penalty`. */
   const strict = { difficulty: 'easy', penalty: true };
 
-  const run = async (t: Task, history: HistoryRow[], s: object = settings) => {
+  const run = async (t: Task, history: HistoryRow[], s: object = settings, canWrite = true) => {
     const rows: AuditHistoryRow[] = [];
     const updates: Task[] = [];
+    const updateOptions: unknown[] = [];
     const penalties = await auditTasks([t], history, {
       now: NOW,
       settings: s,
-      addHistoryRow: async (r) => { rows.push(r); },
-      updateTask: async (_t, n) => { updates.push(n); },
+      addHistoryRow: async (r) => {
+        if (canWrite) rows.push(r);
+        return canWrite;
+      },
+      updateTask: async (_t, n, o) => { updates.push(n); updateOptions.push(o); },
     });
-    return { rows, updates, penalties };
+    return { rows, updates, updateOptions, penalties };
   };
+
+  /** Rows are dated when written (NOW); met/missed rows carry their deadline in the title. */
+  const MISSED_PREV_FRI = `[missed_deadline due ${PREV_FRI}] Task`;
 
   it('logs once, even if history has not been reloaded', async () => {
     const first = await run(task(), TRACKED_FRI, {});
     const second = await run(task(), TRACKED_FRI, {});
-    assert.deepStrictEqual(first.rows, [{ title: '[missed_deadline] Task', change: 0, date: PREV_FRI }]);
+    assert.deepStrictEqual(first.rows, [{ title: MISSED_PREV_FRI, change: 0, date: '2026-12-02 12:00' }]);
     assert.strictEqual(second.rows.length, 0);
   });
 
@@ -427,7 +448,7 @@ describe('auditTasks', () => {
   it('logs met and resets a task completed last cycle', async () => {
     const t = task({ status: 'done', completedAt: stamp('2026-11-26', '18:00') });
     const { rows, updates } = await run(t, TRACKED_FRI);
-    assert.deepStrictEqual(rows.map((r) => r.title), ['[deadline_met] Task']);
+    assert.deepStrictEqual(rows.map((r) => r.title), [`[deadline_met due ${PREV_FRI}] Task`]);
     assert.deepStrictEqual(updates.map((u) => [u.status, u.completedAt]), [['todo', undefined]]);
   });
 
@@ -437,14 +458,14 @@ describe('auditTasks', () => {
 
   it('costs the price once per missed deadline', async () => {
     const { rows, penalties } = await run(task(strict), TRACKED_FRI);
-    assert.deepStrictEqual(rows, [{ title: '[missed_deadline] Task', change: -4, date: PREV_FRI }]);
+    assert.deepStrictEqual(rows, [{ title: MISSED_PREV_FRI, change: -4, date: '2026-12-02 12:00' }]);
     assert.strictEqual(penalties[0].change, -4);
   });
 
   it('costs the price times the number of deadlines in one row', async () => {
     const t = task({ every: 'day', due: undefined, ...strict });
     const { rows, penalties } = await run(t, [...TRACKED_DAILY, row('missed_deadline', '2026-11-28 23:59')]);
-    assert.deepStrictEqual(rows, [{ title: '[missed_deadline x3] Task', change: -12, date: '2026-12-01 23:59' }]);
+    assert.deepStrictEqual(rows, [{ title: '[missed_deadline x3 due 2026-12-01 23:59] Task', change: -12, date: '2026-12-02 12:00' }]);
     assert.deepStrictEqual(penalties.map((p) => [p.count, p.change]), [[3, -12]]);
   });
 
@@ -468,5 +489,37 @@ describe('auditTasks', () => {
   it('never charges new tasks for past deadlines', async () => {
     const { rows } = await run(task(strict), []);
     assert.deepStrictEqual(rows.map((r) => [r.title, r.change]), [['[deadline_tracked week fri] Task', 0]]);
+  });
+
+  it('reads the deadline from the title of rows it wrote', async () => {
+    const first = await run(task(), TRACKED_FRI, {});
+    resetAuditMemory();
+    // History reloaded: the row is dated NOW, but closes the PREV_FRI deadline.
+    const second = await run(task(), [...TRACKED_FRI, ...first.rows.map((r) => ({ ...r, date: r.date! }))], {});
+    assert.strictEqual(second.rows.length, 0);
+    assert.strictEqual(getEffectiveStatus(task(), [...TRACKED_FRI, { title: MISSED_PREV_FRI, change: 0, date: '2026-12-02 12:00' }], { now: NOW }), 'todo');
+  });
+
+  it('stops, and remembers nothing, when history cannot be written', async () => {
+    const failed = await run(task({ ...strict, status: 'doing' }), TRACKED_FRI, settings, false);
+    assert.deepStrictEqual([failed.rows.length, failed.updates.length, failed.penalties.length], [0, 0, 0]);
+    // Once history is available, the deadline is still open and gets logged.
+    const retried = await run(task({ ...strict, status: 'doing' }), TRACKED_FRI);
+    assert.deepStrictEqual(retried.rows.map((r) => r.title), [MISSED_PREV_FRI]);
+  });
+
+  it('forgets written rows once the history contains them', async () => {
+    const first = await run(task(), TRACKED_FRI, {});
+    const written = first.rows.map((r) => ({ ...r, date: r.date! }));
+    // The reloaded history shows the row: nothing more to log.
+    assert.strictEqual((await run(task(), [...TRACKED_FRI, ...written], {})).rows.length, 0);
+    // The user then deletes it from the file: the deadline is logged again.
+    assert.deepStrictEqual((await run(task(), TRACKED_FRI, {})).rows.map((r) => r.title), [MISSED_PREV_FRI]);
+  });
+
+  it('leaves YAML bindings alone when resetting', async () => {
+    const t = task({ status: 'done', completedAt: stamp('2026-11-26', '18:00') });
+    const { updateOptions } = await run(t, TRACKED_FRI);
+    assert.deepStrictEqual(updateOptions, [{ ignore: { bind: true } }]);
   });
 });

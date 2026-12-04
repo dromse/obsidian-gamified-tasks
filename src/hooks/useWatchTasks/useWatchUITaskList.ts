@@ -36,7 +36,7 @@ export default function useWatchUITaskList(): Result {
 	const sorting = useSorting();
 	const filters = useFilters();
 	const settings = useSettings()!;
-	const { historyRows, addHistoryRow } = useHistory();
+	const { historyRows, addHistoryRow, isHistoryParsed } = useHistory();
 
 	const { workspace } = useApp()!;
 	const { updateTask } = useEditTasks();
@@ -44,16 +44,21 @@ export default function useWatchUITaskList(): Result {
 	const forceUpdateUITaskList = (): void => setShouldUpdateUI(prev=>!prev)
 
 	async function getTodayTasks(tasks: ReadonlyArray<Task>): Promise<Array<Task>> {
-		// Audit every repeating task (not only visible ones), so late completions are logged too.
-		const penalties = await auditTasks(tasks, historyRows, {
-			updateTask,
-			addHistoryRow,
-			settings,
-		});
+		// Audit only against the loaded history: before that, every task would look new.
+		// The effect re-runs when `isHistoryParsed` changes, so the audit happens once it's loaded.
+		if (isHistoryParsed === "parsed") {
+			// Every repeating task outside ignored folders (not only visible ones), so late
+			// completions are logged too. Ignored folders (e.g. templates) are never audited.
+			const penalties = await auditTasks(tasks.filter(byIgnore(settings)), historyRows, {
+				updateTask,
+				addHistoryRow,
+				settings,
+			});
 
-		for (const { task, count, change } of penalties) {
-			const deadlines = count > 1 ? `${count} missed deadlines` : "Missed deadline";
-			new Notice(`${deadlines}: '${task.body}'. You lost: ${formatCoins(-change)}`);
+			for (const { task, count, change } of penalties) {
+				const deadlines = count > 1 ? `${count} missed deadlines` : "Missed deadline";
+				new Notice(`${deadlines}: '${task.body}'. You lost: ${formatCoins(-change)}`);
+			}
 		}
 
 		return tasks.filter(byToday(historyRows, settings));
@@ -152,7 +157,8 @@ export default function useWatchUITaskList(): Result {
 			...Object.values(filters).map(({ value }) => value),
 			...Object.values(sorting).map(({ value }) => value),
 			activeFile,
-			shouldUpdateUI
+			shouldUpdateUI,
+			isHistoryParsed,
 		]);
 	}
 

@@ -307,9 +307,25 @@ export const parseCompletedAt = (
 
 export type DeadlineRowTitle = {
 	type: DeadlineRowTypeValue;
-	/** Schedule for `deadline_tracked`, `xN` for a `missed_deadline` row covering N deadlines. */
+	/**
+	 * `deadline_tracked`: the schedule (`2week fri/1400`).
+	 * `deadline_met` / `missed_deadline`: `[xN ]due YYYY-MM-DD HH:mm`, the deadline (the latest one for
+	 * a row covering N missed deadlines).
+	 */
 	detail?: string;
 	taskBody: string;
+};
+
+/** Detail of a met or missed row: optional `xN` count and the deadline. */
+export const formatOutcomeDetail = (deadline: moment.Moment, count = 1): string =>
+	`${count > 1 ? `x${count} ` : ""}due ${deadline.format(HISTORY_DATE_FORMAT)}`;
+
+/** Deadline recorded in a met or missed row's detail, or `null`. */
+const deadlineInDetail = (detail: string | undefined): moment.Moment | null => {
+	const match = detail?.match(/due (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/);
+	const date = match ? moment(match[1], HISTORY_DATE_FORMAT, true) : null;
+
+	return date?.isValid() ? date : null;
 };
 
 /** Title of a ledger row: `[type] Task` or `[type detail] Task`. */
@@ -331,6 +347,10 @@ export const parseDeadlineRowTitle = (title: string): DeadlineRowTitle | null =>
 		: { type: type as DeadlineRowTypeValue, taskBody };
 };
 
+/**
+ * A ledger row for one task. `date` is when tracking started (`deadline_tracked`) or
+ * the deadline the row closes (met/missed, from its detail; rows without one use their date).
+ */
 type LedgerRow = { type: DeadlineRowTypeValue; detail?: string; date: moment.Moment };
 
 const ledgerRowsFor = (history: ReadonlyArray<HistoryRow>, taskBody: string): Array<LedgerRow> =>
@@ -339,7 +359,8 @@ const ledgerRowsFor = (history: ReadonlyArray<HistoryRow>, taskBody: string): Ar
 		const date = moment(row.date, [HISTORY_DATE_FORMAT, "YYYY-MM-DD"], true);
 
 		if (parsed && date.isValid() && parsed.taskBody === taskBody) {
-			acc.push({ type: parsed.type, detail: parsed.detail, date });
+			const deadline = parsed.type === DeadlineRowType.tracked ? null : deadlineInDetail(parsed.detail);
+			acc.push({ type: parsed.type, detail: parsed.detail, date: deadline ?? date });
 		}
 
 		return acc;
@@ -380,19 +401,26 @@ const ACTIVE_STATUSES: ReadonlyArray<Status> = ["todo", "doing", "done"];
 type OpenCycle = { deadline: moment.Moment; cycleStart: moment.Moment };
 
 /**
- * Latest completion of a task found in history (rows titled exactly like the task),
- * for done tasks without a completion stamp. `null` if there is none.
+ * Completion time of a done task without a completion stamp, from history: the date of
+ * the latest row titled exactly like the task, if that row earned points. If the latest
+ * row is a return (negative, written when the task was unchecked), the current completion
+ * left no row, so `null`. Rows of other tasks with the same text can't be told apart.
  */
 const lastCompletionInHistory = (
 	history: ReadonlyArray<HistoryRow>,
 	taskBody: string,
-): moment.Moment | null =>
-	latest(
-		history
-			.filter((row) => row.title === taskBody)
-			.map((row) => moment(row.date, [HISTORY_DATE_FORMAT, "YYYY-MM-DD"], true))
-			.filter((date) => date.isValid()),
+): moment.Moment | null => {
+	const rows = history
+		.filter((row) => row.title === taskBody)
+		.map((row) => ({ change: row.change, date: moment(row.date, [HISTORY_DATE_FORMAT, "YYYY-MM-DD"], true) }))
+		.filter((row) => row.date.isValid());
+	const newest = rows.reduce<(typeof rows)[number] | null>(
+		(max, row) => (!max || row.date.isAfter(max.date) ? row : max),
+		null,
 	);
+
+	return newest && newest.change > 0 ? newest.date : null;
+};
 
 /**
  * Split open deadlines (newest first) into the one that was met, if any, and the
@@ -507,14 +535,14 @@ export const assessDeadline = (
 	const rows: Array<LedgerEntry> = [];
 
 	if (met) {
-		rows.push({ type: DeadlineRowType.met, date: met.deadline });
+		rows.push({ type: DeadlineRowType.met, date: met.deadline, detail: formatOutcomeDetail(met.deadline) });
 	}
 
 	if (missed.length > 0) {
 		rows.push({
 			type: DeadlineRowType.missed,
 			date: missed[0].cycle.deadline,
-			detail: missed.length > 1 ? `x${missed.length}` : undefined,
+			detail: formatOutcomeDetail(missed[0].cycle.deadline, missed.length),
 			count: missed.length,
 			steps: missed.reduce((sum, m) => sum + m.steps, 0),
 		});
@@ -552,6 +580,9 @@ export type AuditHistoryRow = {
 	date?: string;
 };
 
+/** Writes a row to the history file; resolves `false` if it could not be written. */
+export type AddAuditHistoryRow = (row: AuditHistoryRow) => Promise<boolean>;
+
 export type AuditSettings = Partial<
 	Pick<GamifiedTasksSettings, "completedAtFormat" | "difficulties">
 >;
@@ -564,10 +595,15 @@ export const priceOf = (task: Task, settings?: AuditSettings): number =>
 	settings?.difficulties?.find((d) => d.name === task.difficulty)?.price ?? 0;
 
 /**
- * Rows written by earlier audits in this session. The history passed in comes from
- * React state and can lag behind the file, so these keep audits from logging twice.
+ * Rows written by earlier audits in this session that the history passed in doesn't
+ * show yet. That history comes from React state and can lag behind the file, so these
+ * keep audits from logging twice. A row is dropped once the history contains it, so a
+ * row the user later deletes from the file is not kept alive here.
  */
 const writtenRows: Array<HistoryRow> = [];
+
+const isSameRow = (a: HistoryRow, b: HistoryRow): boolean =>
+	a.title === b.title && a.date === b.date && a.change === b.change;
 
 /** Test helper: forget rows written by earlier audits. */
 export const resetAuditMemory = (): void => {
@@ -585,8 +621,8 @@ export const auditTasks = async (
 	tasks: ReadonlyArray<Task>,
 	history: ReadonlyArray<HistoryRow>,
 	opts: {
-		updateTask: (task: Task, newTask: Task) => Promise<unknown>;
-		addHistoryRow: (row: AuditHistoryRow) => Promise<void>;
+		updateTask: (task: Task, newTask: Task, options?: { ignore: { bind: boolean } }) => Promise<unknown>;
+		addHistoryRow: AddAuditHistoryRow;
 		now?: moment.Moment;
 		settings?: AuditSettings;
 	},
@@ -594,6 +630,12 @@ export const auditTasks = async (
 	const { updateTask, addHistoryRow, settings } = opts;
 	const now = opts.now ?? moment();
 	const penalties: Array<DeadlinePenalty> = [];
+
+	for (let i = writtenRows.length - 1; i >= 0; i--) {
+		if (history.some((row) => isSameRow(row, writtenRows[i]))) {
+			writtenRows.splice(i, 1);
+		}
+	}
 
 	for (const task of tasks) {
 		if (!getSchedule(task)) {
@@ -607,13 +649,19 @@ export const auditTasks = async (
 				entry.type === DeadlineRowType.missed && task.penalty
 					? priceOf(task, settings) * (entry.steps ?? 0)
 					: 0;
+			// Dated now, like every other history row, so the file stays newest-first;
+			// the deadline a met/missed row closes is in its detail.
 			const row = {
 				title: formatDeadlineRowTitle({ type: entry.type, detail: entry.detail, taskBody: task.body }),
 				change: loss > 0 ? -loss : 0,
-				date: entry.date.format(HISTORY_DATE_FORMAT),
+				date: now.format(HISTORY_DATE_FORMAT),
 			};
 
-			await addHistoryRow(row);
+			// History can't be written (e.g. not loaded yet): stop, and change nothing else.
+			if (!(await addHistoryRow(row))) {
+				return penalties;
+			}
+
 			writtenRows.push(row);
 
 			if (loss > 0) {
@@ -622,13 +670,18 @@ export const auditTasks = async (
 		}
 
 		if (result.reset) {
-			await updateTask(task, {
-				...task,
-				status: "todo",
-				completedAt: undefined,
-				// Same as `resetRecurringTask` for `#every/` tasks: progress starts again each cycle.
-				...(task.counter ? { counter: { ...task.counter, current: 0 } } : {}),
-			});
+			// Like the released `resetRecurringTask`: progress starts again each cycle, and
+			// YAML bindings in daily notes are left as they are.
+			await updateTask(
+				task,
+				{
+					...task,
+					status: "todo",
+					completedAt: undefined,
+					...(task.counter ? { counter: { ...task.counter, current: 0 } } : {}),
+				},
+				{ ignore: { bind: true } },
+			);
 		}
 	}
 

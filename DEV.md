@@ -17,8 +17,8 @@ This branch changes how released `#every/` tasks behave:
 | Units | `Nday`, `Nweek` | `Nday`, `Nweek`, `Nmonth` |
 | How a completion is found | a history row titled like the task, which exists only for tasks with a difficulty | the completion stamp, then the latest history row as a fallback |
 | Tasks without a difficulty | no history row, so the task always shows and is unchecked whenever it shows | work normally (stamp) |
-| Reset | `resetRecurringTask` (removed); counter set to 0 only when done or goal-less | `auditTasks`; counter always set to 0 at a new cycle (section 7) |
-| History | completion rows only | also `deadline_tracked` / `deadline_met` / `missed_deadline` rows (change 0 unless the task has `#penalty`) |
+| Reset | `resetRecurringTask` (removed); counter set to 0 only when done or goal-less | `auditTasks`; counter always set to 0 at a new cycle; bindings left alone as before (section 7) |
+| History | completion rows only (`parseHistory` needs `YYYY-MM-DD HH:mm`, unchanged) | also `deadline_tracked` / `deadline_met` / `missed_deadline` rows (change 0 unless the task has `#penalty`) |
 
 Other changes:
 - **`#every/day` changes very little:** it already behaved like a calendar day, because the old check looked at today's history rows.
@@ -49,13 +49,19 @@ due   := HHmm                                       with day periods
 - Moment keeps the wall-clock time across daylight-saving changes.
 
 ## 3. Ledger in the history file
-Rows are `<change> | [<type>[ <detail>]] <task body> | YYYY-MM-DD HH:mm`. They are built by `formatDeadlineRowTitle` and parsed by `parseDeadlineRowTitle`.
+Rows are `<change> | [<type> <detail>] <task body> | YYYY-MM-DD HH:mm`. They are built by `formatDeadlineRowTitle` and parsed by `parseDeadlineRowTitle`.
 
-| type | detail | written when | date |
-|---|---|---|---|
-| `deadline_tracked` | the schedule, `formatSchedule`: `week`, `2week fri/1400` | a task is first seen, or its schedule no longer matches its latest tracking row | audit time |
-| `deadline_met` | none | a deadline's cycle contains the completion | the deadline |
-| `missed_deadline` | `xN` when N > 1 | deadlines passed without a completion in their cycle | the latest of them |
+**Every row is dated when it is written**, like any other history row, so the file stays newest-first. Other code relies on that order; for example, `getTodayRowsASAP` stops at the first row that isn't from today. The deadline a met or missed row closes goes in its detail.
+
+| type | detail | written when |
+|---|---|---|
+| `deadline_tracked` | the schedule, `formatSchedule`: `week`, `2week fri/1400` | a task is first seen, or its schedule no longer matches its latest tracking row |
+| `deadline_met` | `due <deadline>` | a deadline's cycle contains the completion |
+| `missed_deadline` | `[xN ]due <deadline>` (the latest deadline when N > 1) | deadlines passed without a completion in their cycle |
+
+Example: `-12 | [missed_deadline x3 due 2026-12-01 23:59] Water plants | 2026-12-02 12:00`.
+
+- **How rows are read:** the date of a tracking row is when tracking started. The date that counts for a met or missed row is the deadline in its detail; rows without one fall back to their own date.
 
 - `parseHistory` sets `HistoryRow.type`, `detail` and `taskBody`, and keeps `title` exactly as written, so the depository is unaffected.
 - A row's `change` is 0, except for missed rows of tasks tagged `#penalty` (section 6).
@@ -87,11 +93,15 @@ Only `todo`, `doing` and `done` tasks with a valid schedule are assessed.
 - `byRecurrance` is `getSchedule(task) !== null`.
 
 ## 5. Audit (`auditTasks`)
-Called from `useWatchUITaskList` when the recurring filter is on. It runs on every repeating task, before `byToday`, and for each task:
-1. writes the rows;
-2. resets it (`status: "todo"`, `completedAt` cleared, counter `current: 0`).
+Called from `useWatchUITaskList` when the recurring filter is on, **only once history has loaded** (`isHistoryParsed === "parsed"`). Before that, every task would look new. `isHistoryParsed` is in the effect's dependencies, so the audit runs as soon as loading finishes.
 
-It returns the penalties, which the hook shows as notices. Rows written during the session are kept in memory, so a stale `historyRows` doesn't log a row twice. `resetAuditMemory` clears them for tests.
+- **Which tasks:** every repeating task, before `byToday`, **except tasks in ignored folders** (`byIgnore`, e.g. templates). Ignored tasks are never tracked, reset or penalised.
+- **For each task**, it:
+  1. writes the rows;
+  2. resets the task (`status: "todo"`, `completedAt` cleared, counter `current: 0`), with `{ ignore: { bind: true } }` like the released `resetRecurringTask`, so YAML bindings in daily notes are left alone.
+- **Failed writes:** `addHistoryRow` resolves `false` when the history file isn't loaded. The audit then stops at once: no reset, no penalty, and nothing remembered.
+- **Rows in memory:** rows written during the session are kept in memory until the loaded history contains them. This stops a stale `historyRows` from logging a row twice. Once a row appears in history it's dropped from memory, so a row the user later deletes from the file is logged again rather than kept alive. `resetAuditMemory` clears the memory for tests.
+- **Result:** it returns the penalties, which the hook shows as notices.
 
 ## 6. Missed-deadline penalties
 - **Opt-in per task:** the `#penalty` tag (`src/core/middleware/penalty.ts`) sets `task.penalty`. It matches the whole tag only, so `#penalty-free` and `#penalty/x` are left alone. It is registered after `due` in `middlewares`, and has no effect without `#every/`. There is no global setting.
@@ -117,14 +127,13 @@ This replaces the released `resetRecurringTask`:
 | When | an `#every/` task shows again in the Today view, and is `done` | a new cycle starts: open deadlines were recorded, or a `done` task's completion is from an earlier cycle |
 | Status | `done` → `todo` | `done` / `doing` → `todo` (a missed `todo` task isn't rewritten) |
 | Counter | set to 0 only if it has no goal or reached its goal | always set to 0 |
-| Bindings | updated with `{ ignore: { bind: true } }` | updated with the default options |
+| Bindings | left alone (`{ ignore: { bind: true } }`) | same |
 
 How counter progress relates to deadlines:
 - The count has no timestamps. When several deadlines are open, progress is credited to the **oldest**, and the later ones are treated as having 0 steps.
 - A counter with a goal becomes `done` at its goal (`updateCounter`), so it has a completion stamp.
 - A counter without a goal never becomes `done`, so its outcome comes from `current >= 1`.
 
-**Open question for review:** `resetRecurringTask` updated tasks with `{ ignore: { bind: true } }`, so YAML bindings in daily notes weren't touched on reset. `auditTasks` uses the default options. Please confirm which is right.
 
 ## Testing
 `tests/due.test.ts` passes a fixed `now`, and `since` where it matters, to every function. It covers:

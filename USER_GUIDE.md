@@ -50,9 +50,9 @@ A time can be added once a day is chosen. The time box also accepts `14:00` or `
 Each deadline starts a new cycle. For `#every/week #due/fri`, a cycle runs from just after one Friday's deadline to the next Friday's deadline.
 
 - **Today view** (recurring filter): the task appears until you complete it for the current cycle. It hides once done and reappears when the next cycle starts.
-- **Completing on time**: when the deadline passes, a `[deadline_met]` row goes into your history, and the task is unchecked for the new cycle.
+- **Completing on time**: when the deadline passes, a `[deadline_met due …]` row goes into your history, and the task is unchecked for the new cycle. Daily-note properties bound to the task (`#bind`) are not changed when it is unchecked.
 - **Missing a deadline**: if a deadline passes and the task wasn't completed in that cycle, a `[missed_deadline]` row goes into your history. This also applies if you complete it late; the late completion counts toward the next deadline and earns its points as usual. A task you were working on (`[/]`) is set back to `[ ]`.
-- **Several missed deadlines**: if several passed while the view was closed, one row records them all, such as `[missed_deadline x4] Water plants`, dated at the latest.
+- **Several missed deadlines**: if several passed while the view was closed, one row records them all, such as `[missed_deadline x4 due 2026-12-01 23:59] Water plants`. Like all history rows, it is dated when written; `due …` is the latest deadline it covers.
 - **Starting to track**: the first time the plugin sees a repeating task, it adds a `[deadline_tracked week fri/1400] Task` row recording the schedule. A deadline that passed before that row is never counted as missed.
 - **Changing the schedule**: if you change a task's `#every/` or `#due/`, tracking starts again from that moment, and deadlines before the change are not judged.
 
@@ -71,7 +71,7 @@ Add `#penalty` to a repeating task to make its missed deadlines cost points, for
 
 A task's points are the price of its difficulty (`#diff/…`); a task without a difficulty costs nothing even with `#penalty`. `#penalty` on a task without `#every/` has no effect, and removing the repeat in the editor also removes it.
 
-- **Ordinary tasks**: each missed deadline costs the task's price. Three missed deadlines on a 4-point task cost 12, in one row: `-12 | [missed_deadline x3] Task | …`.
+- **Ordinary tasks**: each missed deadline costs the task's price. Three missed deadlines on a 4-point task cost 12, in one row: `-12 | [missed_deadline x3 due 2026-12-01 23:59] Task | 2026-12-02 12:00`.
 - **Counters with a goal**: each missing step costs the price. With a goal of 10 at 4 points, stopping at 6 costs (10 − 6) × 4 = 16, and a deadline with no progress costs 40.
 - **Counters without a goal**: each missed deadline costs the price once.
 
@@ -80,6 +80,6 @@ A notice tells you how much you lost. Points are never deducted for deadlines be
 **Without credit mode**, penalties still apply and your balance can go below zero. While it's negative you can't buy rewards or move points into the depository, but you can take points out of the depository to cover the debt. With credit mode on, you can also buy rewards while in debt.
 
 ## Things to know
-- Repeating tasks are checked when the Gamified Tasks view loads with the recurring filter on.
+- Repeating tasks are checked when the Gamified Tasks view loads with the recurring filter on, once your history file has loaded. Tasks in folders on your ignore list (such as templates) are never checked or penalised.
 - The plugin finds out when you completed a task from its completion stamp (`✅ …`). If there's no stamp, it uses the latest history row for that task, which exists only for tasks with a difficulty. With neither, it can't tell which cycle the completion belongs to, so the task stays done.
 - History rows are matched to tasks by their text. If you rename a task, it is tracked as a new task.

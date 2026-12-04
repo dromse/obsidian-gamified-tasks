@@ -31,7 +31,8 @@ export type UseHistoryReturn = {
 	historyRows: Array<HistoryRow>;
 	balance: number;
 	isHistoryParsed: ParseState;
-	addHistoryRow: (newRow: AddHistoryRowType) => Promise<void>;
+	/** Resolves `false` if the history file isn't loaded (nothing is written). */
+	addHistoryRow: (newRow: AddHistoryRowType) => Promise<boolean>;
 };
 
 /** Hook for interacting with history list */
@@ -59,16 +60,20 @@ export default function useHistory(): UseHistoryReturn {
 		change,
 		title,
 		date,
-	}: AddHistoryRowType): Promise<void> {
+	}: AddHistoryRowType): Promise<boolean> {
 		const rowDate = date ?? getCurrentDateWithTime();
 		const rowStr = `${change} | ${title} | ${rowDate}\n`;
 
-		if (historyFile) {
-			await vault.process(historyFile, (data) =>
-				appendStartAndIgnoreFrontmatter(data, rowStr),
-			);
-			setIsHistoryParsed("parsing");
+		if (!historyFile) {
+			return false;
 		}
+
+		await vault.process(historyFile, (data) =>
+			appendStartAndIgnoreFrontmatter(data, rowStr),
+		);
+		setIsHistoryParsed("parsing");
+
+		return true;
 	}
 
 	async function fetchHistory(): Promise<void> {
@@ -117,8 +122,8 @@ function calcBalance(history: Array<HistoryRow>): number {
  * - Line in file: -1 | [missed_deadline] Task | 2024-01-01 12:00 -> { title: '[missed_deadline] Task', change: -1, date: "2024-01-01 12:00" }
  */
 export function parseHistory(content: string): Array<HistoryRow> {
-    // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2}(?:\s\d{2}:\d{2})?)$
-    const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2}(?:\s\d{2}:\d{2})?)$/;
+    // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$
+    const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/;
     const lines = getFileLines(content);
     const history: Array<HistoryRow> = [];
     for (const line of lines) {
