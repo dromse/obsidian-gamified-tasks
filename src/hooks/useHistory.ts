@@ -1,22 +1,30 @@
 import { useApp } from "@hooks/useApp";
 import { useSettings } from "@hooks/useSettings";
-import { isDigitString } from "@utils/check";
 import { getCurrentDateWithTime } from "@utils/date";
 import { appendStartAndIgnoreFrontmatter, getFileLines } from "@utils/file";
 import { TFile } from "obsidian";
 import { useEffect, useState } from "react";
 import { ParseState } from "@hooks/types";
+import { DeadlineRowTypeValue, parseDeadlineRowTitle } from "@utils/deadline";
 
 export type HistoryRow = {
+	/** Title as written in the file, including any `[type] ` prefix. */
 	title: string;
 	change: number;
 	date: string;
+	/** Deadline ledger row type (`deadline_tracked`, `deadline_met`, `missed_deadline`), if any. */
+	type?: DeadlineRowTypeValue;
+	/** Deadline ledger rows: schedule (`deadline_tracked`) or `xN` count (`missed_deadline`). */
+	detail?: string;
+	/** For deadline ledger rows: the body of the task the row is about. */
+	taskBody?: string;
 };
 
 export type AddHistoryRowType = {
+	/** Row date in `YYYY-MM-DD HH:mm`; defaults to now. */
+	date?: string;
 	change: number;
 	title: string;
-	type?: string;
 };
 
 export type UseHistoryReturn = {
@@ -50,10 +58,10 @@ export default function useHistory(): UseHistoryReturn {
 	async function addHistoryRow({
 		change,
 		title,
-		type,
+		date,
 	}: AddHistoryRowType): Promise<void> {
-		const displayTitle = type ? `[${type}] ${title}` : title;
-		const rowStr = `${change} | ${displayTitle} | ${getCurrentDateWithTime()}\n`;
+		const rowDate = date ?? getCurrentDateWithTime();
+		const rowStr = `${change} | ${title} | ${rowDate}\n`;
 
 		if (historyFile) {
 			await vault.process(historyFile, (data) =>
@@ -95,7 +103,7 @@ export default function useHistory(): UseHistoryReturn {
 /** Calculate balance based on history rows and fixed number to 0.00 */
 function calcBalance(history: Array<HistoryRow>): number {
 	return Number(
-		history.reduce((acc, row) => (acc += row.change), 0).toFixed(2),
+		history.reduce((acc, row) => acc += row.change, 0).toFixed(2),
 	);
 }
 
@@ -109,17 +117,19 @@ function calcBalance(history: Array<HistoryRow>): number {
  * - Line in file: -1 | [missed_deadline] Task | 2024-01-01 12:00 -> { title: '[missed_deadline] Task', change: -1, date: "2024-01-01 12:00" }
  */
 export function parseHistory(content: string): Array<HistoryRow> {
-    // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$
-    const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/;
+    // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2}(?:\s\d{2}:\d{2})?)$
+    const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2}(?:\s\d{2}:\d{2})?)$/;
     const lines = getFileLines(content);
     const history: Array<HistoryRow> = [];
     for (const line of lines) {
         const match = line.match(regex);
         if (match) {
+            const deadlineRow = parseDeadlineRowTitle(match[2]);
             history.push({
                 change: Number(match[1]),
                 title: match[2],
                 date: match[3],
+                ...(deadlineRow ?? {}),
             });
         }
     }

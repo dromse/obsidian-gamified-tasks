@@ -2,9 +2,8 @@ import { HistoryRow } from "@hooks/useHistory";
 import { Status, Task } from "@core/types";
 import { GamifiedTasksSettings } from "@types";
 import { Workspace } from "obsidian";
-import { generatePastDaysArray, getAmountOfPastDays } from "./date";
 import { executeCondition } from "./task";
-import { getEffectiveStatus } from "./effective-status";
+import { getEffectiveStatus, getSchedule } from "./deadline";
 
 /**
  * Use currying to set search filter and return callback to call in filter
@@ -86,55 +85,23 @@ export const byStatus =
  * Use currying to set history rows and return callback to call in filter, pass conditions
  */
 export const byToday =
-	(historyRows: ReadonlyArray<HistoryRow>) =>
+	(historyRows: ReadonlyArray<HistoryRow>, settings?: GamifiedTasksSettings) =>
 		(task: Task): boolean => {
 			if (task.condition) {
 				return true;
 			}
 
-			if (task.due) {
-				const effectiveStatus = getEffectiveStatus(task, historyRows);
-				return (
-					effectiveStatus === "doing" ||
-					effectiveStatus === "missed" ||
-					effectiveStatus === "stale" ||
-					effectiveStatus === "todo"
-				);
-			}
-
-			if (!task.every) {
+			// Repeating tasks show until done for the current cycle, and again when the next cycle starts.
+			if (!getSchedule(task)) {
 				return false;
 			}
 
-			let amountOfDaysToShowAgain = getAmountOfPastDays(task.every);
+			const effectiveStatus = getEffectiveStatus(task, historyRows, { settings });
 
-			if (!amountOfDaysToShowAgain) {
-				return false;
-			}
-
-			const pastDaysList = generatePastDaysArray(amountOfDaysToShowAgain);
-
-			const dateRange = historyRows
-				.filter((row) => pastDaysList.includes(row.date.split(" ")[0]))
-				.map((row) => row.title);
-
-			const isTaskNotAppearInPastDays = !dateRange.some(
-				(title) => title === task.body,
-			);
-
-			if (task.counter && task.status === "doing") {
-				const isCounterNotFull = task.counter.current !== task.counter.goal;
-
-				if (isCounterNotFull) {
-					return true;
-				}
-			}
-
-			return isTaskNotAppearInPastDays;
+			return ["todo", "doing", "missed", "stale"].includes(effectiveStatus);
 		};
 
-export const byRecurrance = (task: Task): boolean =>
-	task.every || task.due ? true : false;
+export const byRecurrance = (task: Task): boolean => getSchedule(task) !== null;
 
 /**
  * Filter tasks with condition by success condition.

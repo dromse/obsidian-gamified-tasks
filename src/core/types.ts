@@ -177,7 +177,16 @@ export type Task = {
      * Group task tag.
      */
     group?: string;
+
+    /**
+     * Deadline within each `#every/` period (`#due/...`), e.g. `fri/1400`.
+     */
     due?: string;
+
+    /**
+     * `#penalty`: missed deadlines cost the task's points.
+     */
+    penalty?: boolean;
 
     /**
      * Information about conditions

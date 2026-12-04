@@ -17,9 +17,10 @@ import {
 	filterBySuccessCondition
 } from "@utils/filter";
 import { sortBy } from "@utils/sort";
-import { TFile } from "obsidian";
+import { Notice, TFile } from "obsidian";
 import React from "react";
-import { auditTasks } from "@utils/task";
+import { auditTasks } from "@utils/deadline";
+import { formatCoins } from "@utils/string";
 
 type Result = {
 	tasks: Array<Task>;
@@ -43,10 +44,19 @@ export default function useWatchUITaskList(): Result {
 	const forceUpdateUITaskList = (): void => setShouldUpdateUI(prev=>!prev)
 
 	async function getTodayTasks(tasks: ReadonlyArray<Task>): Promise<Array<Task>> {
-		const toShowTodayTasks = tasks.filter(byToday(historyRows));
-		await auditTasks(toShowTodayTasks, historyRows, updateTask, addHistoryRow);
+		// Audit every repeating task (not only visible ones), so late completions are logged too.
+		const penalties = await auditTasks(tasks, historyRows, {
+			updateTask,
+			addHistoryRow,
+			settings,
+		});
 
-		return toShowTodayTasks;
+		for (const { task, count, change } of penalties) {
+			const deadlines = count > 1 ? `${count} missed deadlines` : "Missed deadline";
+			new Notice(`${deadlines}: '${task.body}'. You lost: ${formatCoins(-change)}`);
+		}
+
+		return tasks.filter(byToday(historyRows, settings));
 	}
 
 	const filterAndSortTasks = (tasks: ReadonlyArray<Task>): Array<Task> => {

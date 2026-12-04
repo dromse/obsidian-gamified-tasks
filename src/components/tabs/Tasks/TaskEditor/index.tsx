@@ -7,7 +7,7 @@ import BodyEditor from "./BodyEditor";
 import ConditionEditor from "./ConditionEditor";
 import CounterEditor from "./CounterEditor";
 import DifficultyEditor from "./DifficultyEditor";
-import EveryEditor from "./EveryEditor";
+import RepeatEditor from "./RepeatEditor";
 import GroupEditor from "./GroupEditor";
 
 type TaskEditorProps = DialogProps & {
@@ -30,8 +30,8 @@ export const TaskEditor = (props: TaskEditorProps): React.JSX.Element => {
 			<CounterEditor newTask={newTask} setNewTask={setNewTask} />
 			<ConditionEditor newTask={newTask} setNewTask={setNewTask} />
 			<BindEditor newTask={newTask} setNewTask={setNewTask} />
-			<EveryEditor newTask={newTask} setNewTask={setNewTask} />
-            <GroupEditor newTask={newTask} setNewTask={setNewTask} />
+			<RepeatEditor newTask={newTask} setNewTask={setNewTask} />
+			<GroupEditor newTask={newTask} setNewTask={setNewTask} />
 
 			<>{children}</>
 

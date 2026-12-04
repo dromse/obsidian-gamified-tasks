@@ -6,9 +6,7 @@ import { App, Notice, Vault } from "obsidian";
 import { isOutOfScope } from "./check";
 import { getDailyNotePath } from "./file";
 import { logger } from "./logger";
-import { formatCoins } from "./string";
-import { getEffectiveStatus, EffectiveStatus } from "./effective-status";
-import { HistoryRow } from "@hooks/useHistory";
+import { formatCoins } from "@utils/string";
 
 /** Parse all occurance of task line in `file` content and then returns task list */
 export function parseTasksFromFile(file: RawFile): Array<Task> {
@@ -39,10 +37,10 @@ export function parseTasksFromFile(file: RawFile): Array<Task> {
  * @returns {Task[]} all tasks in files
  *
  * @example
- * const files = [{ tFile: {...}: TFile, content: ['- [ ] one simple task'] }, { tFile: {...}: TFile, content: ['- [ ] two simple task'] }]
+ * const files = [{ tFile: {...}, content: ['- [ ] one simple task'] }, { tFile: {...}, content: ['- [ ] two simple task'] }]
  *
  * parseTasks(files)
- * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }, { tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] two simple task', body: '- [ ] two simple task' }]
+ * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }, { tFile: {...}, completed: false, lineNumber: 1, lineContent: '- [ ] two simple task', body: '- [ ] two simple task' }]
  */
 export function parseTasks(files: Array<RawFile>): Array<Task> {
     const tasks = files.reduce(
@@ -265,57 +263,28 @@ export async function operateYAMLBinding(
 }
 
 export const executeCondition = async (task: Task): Promise<boolean> => {
-    if (task.condition) {
-        // Ignore caching of module by browser.
-        const timestamp = new Date().getTime();
+	if (task.condition) {
+		// Ignore caching of module by browser.
+		const timestamp = new Date().getTime();
 
-        const pathToModule = task.condition.file + `?t=${timestamp}`;
+		const pathToModule = task.condition.file + `?t=${timestamp}`;
 
-        try {
-            const result = await (
-                await import(pathToModule)
-            ).default(task.condition.arg);
+		try {
+			const result = await (
+				await import(pathToModule)
+			).default(task.condition.arg);
 
-            return result;
-        } catch (err) {
-            const msg =
-                "Error while execute script: " + task.condition.name + ".js";
-            new Notice(msg);
+			return result;
+		} catch (err) {
+			const msg =
+				"Error while execute script: " + task.condition.name + ".js";
+			new Notice(msg);
 
-            logger(msg + "\n" + err);
+			logger(msg + "\n" + err);
 
-            return false;
-        }
-    }
-
-    return false;
-};
-
-/**
- * Performs an audit of all tasks to handle missed deadlines and stale recurring tasks.
- */
-export const auditTasks = async (
-	tasks: Array<Task>,
-	history: Array<HistoryRow>,
-	updateTask: (task: Task, newTask: Task, opts?: any) => Promise<void>,
-	addHistoryRow: (row: { title: string; change: number; type?: string }) => Promise<void>,
-): Promise<void> => {
-	for (const task of tasks) {
-		const effectiveStatus = getEffectiveStatus(task, history);
-
-		if (effectiveStatus === "missed") {
-			// 1. Log failure in history
-			await addHistoryRow({
-				title: task.body,
-				change: 0,
-				type: "missed_deadline",
-			});
-
-			// 2. Reset to doing
-			await updateTask(task, { ...task, status: "doing" });
-		} else if (effectiveStatus === "stale") {
-			// Reset to doing
-			await updateTask(task, { ...task, status: "doing" });
+			return false;
 		}
 	}
+
+	return false;
 };

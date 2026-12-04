@@ -4,6 +4,8 @@ import {
 	completedAt, condition, counter,
 	difficulty,
 	every,
+	due,
+	penalty,
 	indention,
 	status
 } from "@core/middleware";
@@ -72,6 +74,8 @@ export const middlewares: Array<Middleware> = [
 	bind, // Middleware for handling binding to YAML properties in daily notes
 	condition, // Middleware for handling conditions
 	every, // Middleware for handling task recurrence
+	due, // Middleware for handling task due dates
+	penalty, // Middleware for handling the #penalty tag
 	completedAt, // Middleware for handling task completion timestamps
 ];
 

@@ -20,7 +20,6 @@ export type UpdateTaskOpts = {
 type UseEditTasksProps = {
 	updateTask: UpdateTaskFunctionType;
 	addTask: (task: Task) => void;
-	resetRecurringTask: (task: Task) => void;
 	deactivateTask: (task: Task) => Promise<string | undefined>
 };
 
@@ -29,7 +28,7 @@ export default function useEditTasks(): UseEditTasksProps {
 	const app = useApp();
 
 	if (!app) {
-		return { updateTask, addTask, resetRecurringTask, deactivateTask };
+		return { updateTask, addTask, deactivateTask };
 	}
 	const { vault } = app;
 
@@ -109,30 +108,5 @@ export default function useEditTasks(): UseEditTasksProps {
 		);
 	}
 
-	function resetRecurringTask(task: Task): void {
-		const newTask = { ...task };
-
-		const isNotDone = task.status !== "done";
-
-		if (isNotDone) {
-			return;
-		}
-
-		newTask.status = "todo";
-
-		if (task.counter) {
-			const isGoalNotSet = !task.counter.goal;
-			const isReachedGoal = task.counter.current === task.counter.goal;
-
-			if (isGoalNotSet || isReachedGoal) {
-				const { goal } = task.counter;
-
-				newTask.counter = { current: 0, goal };
-			}
-		}
-
-		updateTask(task, newTask, { ignore: { bind: true } });
-	}
-
-	return { addTask, updateTask, resetRecurringTask, deactivateTask };
+	return { addTask, updateTask, deactivateTask };
 }

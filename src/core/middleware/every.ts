@@ -1,5 +1,6 @@
 import { Middleware, Task } from "../types";
 import { cleanBody, findByRegex } from "@utils/middleware";
+import { formatEvery, parseEvery } from "@utils/deadline";
 
 const parse = (task: Task): Task => {
 	const regex = /#every\/(\w+)/;
@@ -12,7 +13,10 @@ const parse = (task: Task): Task => {
 
 	const newBody = cleanBody(regex, task);
 
-	return { ...task, every: match[1], body: newBody };
+	// Canonical form when valid (`1Week` -> `week`); other values are kept as written.
+	const period = parseEvery(match[1]);
+
+	return { ...task, every: period ? formatEvery(period) : match[1], body: newBody };
 };
 
 const stringify = (task: Task): string =>
