@@ -74,9 +74,13 @@ export const updateCounter = async (
         return;
     }
 
+    const newStatus = goal && newCurrent === goal ? "done" : "doing";
+
     await updateTask(task, {
         ...task,
-        status: goal && newCurrent === goal ? "done" : "doing",
+        status: newStatus,
+        // Reaching the goal is a new completion: stamp it now.
+        ...(newStatus === "done" && task.status !== "done" ? { completedAt: undefined } : {}),
         counter: { current: newCurrent, goal },
     });
 
@@ -157,7 +161,10 @@ export async function updateStatus(
     const { task, payload, updateTask, addHistoryRow, settings } = props;
     const { status } = payload;
 
-    await updateTask(task, { ...task, status });
+    // A task that becomes done is stamped now; one that was already done keeps its stamp.
+    const isNewCompletion = status === "done" && task.status !== "done";
+
+    await updateTask(task, { ...task, status, ...(isNewCompletion ? { completedAt: undefined } : {}) });
 
     const isNewStatusDone = status === "done";
 

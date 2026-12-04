@@ -51,7 +51,7 @@ Each deadline starts a new cycle. For `#every/week #due/fri`, a cycle runs from 
 
 - **Today view** (recurring filter): the task appears until you complete it for the current cycle. It hides once done and reappears when the next cycle starts.
 - **Completing on time**: when the deadline passes, a `[deadline_met due …]` row goes into your history, and the task is unchecked for the new cycle. Daily-note properties bound to the task (`#bind`) are not changed when it is unchecked.
-- **Missing a deadline**: if a deadline passes and the task wasn't completed in that cycle, a `[missed_deadline]` row goes into your history. This also applies if you complete it late; the late completion counts toward the next deadline and earns its points as usual. A task you were working on (`[/]`) is set back to `[ ]`.
+- **Missing a deadline**: if a deadline passes and the task wasn't completed in that cycle, a `[missed_deadline]` row goes into your history. This also applies if you complete it late; the late completion counts toward the next deadline and earns its points as usual. A task you were working on (`[/]`) stays as it is, unless it's a counter (see below).
 - **Several missed deadlines**: if several passed while the view was closed, one row records them all, such as `[missed_deadline x4 due 2026-12-01 23:59] Water plants`. Like all history rows, it is dated when written; `due …` is the latest deadline it covers.
 - **Starting to track**: the first time the plugin sees a repeating task, it adds a `[deadline_tracked week fri/1400] Task` row recording the schedule. A deadline that passed before that row is never counted as missed.
 - **Changing the schedule**: if you change a task's `#every/` or `#due/`, tracking starts again from that moment, and deadlines before the change are not judged.
@@ -65,6 +65,8 @@ A counter task (`#count/…`) starts each cycle at 0.
 - **Without a goal** (`#count/0`): one step or more meets the deadline. At 0, it is missed.
 
 If several deadlines passed while the view was closed, the count you reached is credited to the oldest of them. The later ones count as having 0 steps.
+
+Steps you made after the latest deadline belong to the current cycle: they are not credited to the missed deadlines, and the counter keeps them when it is reset. The plugin can only tell when a step was made from its history row, so this works for counters with a difficulty. Without one, all steps are credited to the missed deadlines and the counter goes back to 0.
 
 ## Losing points for missed deadlines
 Add `#penalty` to a repeating task to make its missed deadlines cost points, for example `#every/week #due/fri/1400 #diff/hard #penalty`. In the task editor, tick **Lose points for missed deadlines**. Tasks without `#penalty` never lose points.
@@ -82,4 +84,5 @@ A notice tells you how much you lost. Points are never deducted for deadlines be
 ## Things to know
 - Repeating tasks are checked when the Gamified Tasks view loads with the recurring filter on, once your history file has loaded. Tasks in folders on your ignore list (such as templates) are never checked or penalised.
 - The plugin finds out when you completed a task from its completion stamp (`✅ …`). If there's no stamp, it uses the latest history row for that task, which exists only for tasks with a difficulty. With neither, it can't tell which cycle the completion belongs to, so the task stays done.
+- Editing a completed task in the task editor keeps its completion stamp. The stamp is only renewed when the task is completed again.
 - History rows are matched to tasks by their text. If you rename a task, it is tracked as a new task.

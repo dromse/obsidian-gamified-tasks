@@ -115,9 +115,16 @@ export default function RepeatEditor({ newTask, setNewTask }: RepeatEditorProps)
 	const update = (changes: Partial<RepeatForm>): void => {
 		const next = { ...form, ...changes };
 
-		// A weekday doesn't carry over to a month, and vice versa.
+		// A weekday doesn't carry over to a month, and vice versa; the time goes with the day,
+		// because the time input is hidden until a day is chosen again.
 		if (changes.unit !== undefined && changes.unit !== form.unit) {
 			next.day = "";
+			next.time = "";
+		}
+
+		// Back to "end of period": the time input is hidden, so drop its value too.
+		if (changes.day === "" && next.unit !== "day") {
+			next.time = "";
 		}
 
 		setForm(next);
@@ -203,7 +210,7 @@ export default function RepeatEditor({ newTask, setNewTask }: RepeatEditorProps)
 				<small>In shorter months, the deadline is the last day of the month.</small>
 			)}
 
-			{form.unit && !isTimeValid && (
+			{canSetTime && !isTimeValid && (
 				<small className="text-[color:var(--text-error)]">
 					Time must be HHmm, e.g. 1400 (00:00–23:59). Until fixed, the deadline is the end of the day.
 				</small>

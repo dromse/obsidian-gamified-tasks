@@ -17,7 +17,7 @@ This branch changes how released `#every/` tasks behave:
 | Units | `Nday`, `Nweek` | `Nday`, `Nweek`, `Nmonth` |
 | How a completion is found | a history row titled like the task, which exists only for tasks with a difficulty | the completion stamp, then the latest history row as a fallback |
 | Tasks without a difficulty | no history row, so the task always shows and is unchecked whenever it shows | work normally (stamp) |
-| Reset | `resetRecurringTask` (removed); counter set to 0 only when done or goal-less | `auditTasks`; counter always set to 0 at a new cycle; bindings left alone as before (section 7) |
+| Reset | `resetRecurringTask` (removed); counter set to 0 only when done or goal-less | `auditTasks`; at a new cycle the counter keeps only the steps made since the latest deadline; bindings left alone as before (section 7) |
 | History | completion rows only (`parseHistory` needs `YYYY-MM-DD HH:mm`, unchanged) | also `deadline_tracked` / `deadline_met` / `missed_deadline` rows (change 0 unless the task has `#penalty`) |
 
 Other changes:
@@ -74,8 +74,9 @@ Only `todo`, `doing` and `done` tasks with a valid schedule are assessed.
 3. **Open deadlines.** `closedUntil` is the latest of the tracking row and any met or missed row dated at or after it. The open deadlines are `deadlineAt(k)` for `k = m, m-1, …` while `deadline.startOf("minute") > closedUntil`, bounded by `MAX_CATCH_UP`.
 4. **Outcomes** (`splitOutcomes`):
    - **A `done` task with a completion time:** the open deadline whose cycle contains it is met.
-   - **A counter with a goal that isn't done:** nothing is met; progress counts toward the oldest open deadline.
-   - **A counter without a goal:** if it's at 1 or more, the oldest open deadline is met.
+   - **A counter with a goal that isn't done:** nothing is met; progress counts toward the oldest open deadline. That progress is `current` minus the steps made after `previous` (below).
+   - **Steps after `previous`** (`stepsSince`): the sum of `change` over history rows titled exactly like the task and dated after `previous`, divided by the task's price and rounded. They belong to the current cycle. Tasks without a difficulty write no such rows, so this is 0 for them.
+   - **A counter without a goal:** if its progress (as above) is 1 or more, the oldest open deadline is met.
    - **Missed deadlines:** the rest go into one row, with `count` and `steps`.
    - **A `done` task with no completion time at all:** no rows and no reset.
 5. **Status.**
@@ -84,7 +85,8 @@ Only `todo`, `doing` and `done` tasks with a valid schedule are assessed.
 |---|---|---|---|
 | done | completed after `previous` | `done` | no |
 | done | completed at or before `previous` | `stale` | yes |
-| todo / doing | open deadlines exist | `missed` (unchanged if the only open deadline was met) | if `doing`, or the counter isn't 0 |
+| todo / doing, no counter | open deadlines exist | `missed` (unchanged if the only open deadline was met) | no: the status is the user's |
+| todo / doing, counter | open deadlines exist | as above | if the counter or status differs from the new cycle's: `current` = steps after `previous`, status `doing` if that's not 0, else `todo` |
 | todo / doing | otherwise | unchanged | no |
 
 **Where it's used:**
@@ -98,7 +100,8 @@ Called from `useWatchUITaskList` when the recurring filter is on, **only once hi
 - **Which tasks:** every repeating task, before `byToday`, **except tasks in ignored folders** (`byIgnore`, e.g. templates). Ignored tasks are never tracked, reset or penalised.
 - **For each task**, it:
   1. writes the rows;
-  2. resets the task (`status: "todo"`, `completedAt` cleared, counter `current: 0`), with `{ ignore: { bind: true } }` like the released `resetRecurringTask`, so YAML bindings in daily notes are left alone.
+  2. resets the task when `reset` is true (`status` and counter from `statusAfterReset` / `counterAfterReset`, defaulting to `todo` and 0; `completedAt` cleared), with `{ ignore: { bind: true } }` like the released `resetRecurringTask`, so YAML bindings in daily notes are left alone.
+- **One audit at a time:** calls are queued (`auditQueue`), so an audit starts only after the previous one has written its rows and remembered them. Without this, two effect runs close together (e.g. history finishing loading while a filter changes) could both log the same deadline. The hook also drops the results of a run that a newer run replaced (`isStale`).
 - **Failed writes:** `addHistoryRow` resolves `false` when the history file isn't loaded. The audit then stops at once: no reset, no penalty, and nothing remembered.
 - **Rows in memory:** rows written during the session are kept in memory until the loaded history contains them. This stops a stale `historyRows` from logging a row twice. Once a row appears in history it's dropped from memory, so a row the user later deletes from the file is logged again rather than kept alive. `resetAuditMemory` clears the memory for tests.
 - **Result:** it returns the penalties, which the hook shows as notices.
@@ -106,7 +109,7 @@ Called from `useWatchUITaskList` when the recurring filter is on, **only once hi
 ## 6. Missed-deadline penalties
 - **Opt-in per task:** the `#penalty` tag (`src/core/middleware/penalty.ts`) sets `task.penalty`. It matches the whole tag only, so `#penalty-free` and `#penalty/x` are left alone. It is registered after `due` in `middlewares`, and has no effect without `#every/`. There is no global setting.
 - **Editor:** `RepeatEditor` shows the checkbox only when the task repeats, and removes the tag when the repeat is removed.
-- **Amount:** for a task with `#penalty`, a missed row's `change` is `-(priceOf(task) × steps)`. `priceOf` is the task's difficulty price, the same lookup `updateStatus` and `updateCounter` use; it's 0 without a difficulty. The amount is fixed in the row when written.
+- **Amount:** for a task with `#penalty`, a missed row's `change` is `-(priceOf(task) × steps)`, rounded to 2 decimals (0.1 × 3 is -0.3, not -0.30000000000000004). `priceOf` is the task's difficulty price, the same lookup `updateStatus` and `updateCounter` use; it's 0 without a difficulty. The amount is fixed in the row when written.
 - **Steps** per missed deadline:
 
 | task | steps |
@@ -125,14 +128,18 @@ This replaces the released `resetRecurringTask`:
 | | released `resetRecurringTask` | `auditTasks` |
 |---|---|---|
 | When | an `#every/` task shows again in the Today view, and is `done` | a new cycle starts: open deadlines were recorded, or a `done` task's completion is from an earlier cycle |
-| Status | `done` → `todo` | `done` / `doing` → `todo` (a missed `todo` task isn't rewritten) |
-| Counter | set to 0 only if it has no goal or reached its goal | always set to 0 |
+| Status | `done` → `todo` | `done` → `todo`; for counters, `doing` → `todo` unless steps were made this cycle. A non-counter `doing` task is left alone. |
+| Counter | set to 0 only if it has no goal or reached its goal | set to the steps made since the latest deadline (0 for tasks without a difficulty) |
 | Bindings | left alone (`{ ignore: { bind: true } }`) | same |
 
 How counter progress relates to deadlines:
 - The count has no timestamps. When several deadlines are open, progress is credited to the **oldest**, and the later ones are treated as having 0 steps.
 - A counter with a goal becomes `done` at its goal (`updateCounter`), so it has a completion stamp.
-- A counter without a goal never becomes `done`, so its outcome comes from `current >= 1`.
+- A counter without a goal never becomes `done`, so its outcome comes from its progress being 1 or more.
+- **Late audits:** the audit only runs when the view loads with the recurring filter. Steps made after a deadline but before the audit are told apart by their history rows (`stepsSince`), so they stay in the new cycle. Counters without a difficulty have no such rows: their steps all go to the missed deadlines.
+
+## 8. Completion stamp
+`completedAt.stringify` keeps an existing `completedAt` and only writes a new stamp when there is none. `updateStatus` and `updateCounter` clear `completedAt` when a task becomes `done`, so a new completion gets a fresh stamp, while saving a done task from the editor keeps its original time (and so its cycle).
 
 
 ## Testing

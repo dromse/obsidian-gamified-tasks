@@ -117,6 +117,14 @@ export default function useWatchUITaskList(): Result {
 	 */
 	function watchUITaskList(): void {
 		React.useEffect(() => {
+			// A newer run of this effect replaces this one: drop its results if they arrive late.
+			let isStale = false;
+			const showTasks = (list: Array<Task>): void => {
+				if (!isStale) {
+					setTasks(list);
+				}
+			};
+
 			const loadTasks = async (): Promise<void> => {
 				const tasksJSON = sessionStorage.getItem(
 					GamifiedTasksConstants.sessionTasks,
@@ -130,16 +138,16 @@ export default function useWatchUITaskList(): Result {
 						const todayTasks = await getTodayTasks(allRecurringTasks);
 						const filteredList = filterAndSortTasks(todayTasks);
 
-						setTasks(filteredList);
+						showTasks(filteredList);
 					} else if (filters?.showByCondition.value) {
 						const tasksBySuccessCondition = await filterBySuccessCondition(tasksInVanilla);
 						const filteredList = filterAndSortTasks(tasksBySuccessCondition);
 
-						setTasks(filteredList);
+						showTasks(filteredList);
 					} else {
 						const filteredList = filterAndSortTasks(tasksInVanilla);
 
-						setTasks(filteredList);
+						showTasks(filteredList);
 					}
 				}
 			};
@@ -152,7 +160,10 @@ export default function useWatchUITaskList(): Result {
 			};
 
 			workspace.on("active-leaf-change", handleActiveFile);
-			return (): void => workspace.off("active-leaf-change", handleActiveFile);
+			return (): void => {
+				isStale = true;
+				workspace.off("active-leaf-change", handleActiveFile);
+			};
 		}, [
 			...Object.values(filters).map(({ value }) => value),
 			...Object.values(sorting).map(({ value }) => value),

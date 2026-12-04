@@ -47,8 +47,14 @@ const parse = (task: Task, settings: GamifiedTasksSettings): Task => {
 };
 
 const stringify = (task: Task, settings: GamifiedTasksSettings): string => {
-	if (settings.isCompletedAtEnabled === false) {
+	if (settings.isCompletedAtEnabled === false || task.status !== "done") {
 		return "";
+	}
+
+	// Keep the stamp of a task that was already done, so saving it again (e.g. from the
+	// editor) doesn't move its completion time. Code that marks a task done clears it.
+	if (task.completedAt) {
+		return " " + task.completedAt;
 	}
 
 	let completedAt = "";
@@ -66,7 +72,7 @@ const stringify = (task: Task, settings: GamifiedTasksSettings): string => {
 		}
 	}
 
-	return task.status === "done" ? " " + completedAt : "";
+	return " " + completedAt;
 };
 
 export default { parse, stringify } as Middleware;

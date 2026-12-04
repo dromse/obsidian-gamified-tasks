@@ -390,11 +390,41 @@ export type DeadlineAssessment = {
 	status: EffectiveStatus;
 	/** Ledger rows to append to history. */
 	rows: Array<LedgerEntry>;
-	/** Whether the task should start the current cycle afresh: `todo`, counter at 0. */
+	/** Whether to rewrite the task for the current cycle (`completedAt` cleared). */
 	reset: boolean;
+	/** Status after the reset; `todo` when absent. */
+	statusAfterReset?: Status;
+	/** Counter value after the reset (steps made in the current cycle); 0 when absent. */
+	counterAfterReset?: number;
 };
 
-type AssessSettings = Partial<Pick<GamifiedTasksSettings, "completedAtFormat">>;
+type AssessSettings = Partial<Pick<GamifiedTasksSettings, "completedAtFormat" | "difficulties">>;
+
+/** Price of one completion (or one counter step) of a task: its difficulty's price, or 0. */
+export const priceOf = (task: Task, settings?: AssessSettings): number =>
+	settings?.difficulties?.find((d) => d.name === task.difficulty)?.price ?? 0;
+
+/**
+ * Counter steps made after `since`, from the history rows `updateCounter` writes
+ * (`price × steps`, titled like the task). Those rows exist only for tasks with a
+ * difficulty; without one (price 0) this returns 0, and all progress is treated as
+ * made before `since`.
+ */
+const stepsSince = (
+	history: ReadonlyArray<HistoryRow>,
+	{ taskBody, since, price }: { taskBody: string; since: moment.Moment; price: number },
+): number => {
+	if (price <= 0) {
+		return 0;
+	}
+
+	const earned = history
+		.filter((row) => row.title === taskBody)
+		.filter((row) => moment(row.date, HISTORY_DATE_FORMAT, true).isAfter(since))
+		.reduce((sum, row) => sum + row.change, 0);
+
+	return Math.round(earned / price);
+};
 
 const ACTIVE_STATUSES: ReadonlyArray<Status> = ["todo", "doing", "done"];
 
@@ -427,20 +457,21 @@ const lastCompletionInHistory = (
  * missed ones with the steps lost at each.
  *
  * - Done tasks: the deadline whose cycle contains the completion time is met.
- * - Counters with a goal that are not done: progress counts toward the oldest open
- *   deadline, which misses `goal - current` steps; the later ones miss the whole goal.
- * - Counters without a goal: one step or more meets the oldest open deadline; the
- *   later ones (and all of them at 0 steps) are missed, one step each.
+ * - Counters with a goal that are not done: progress made before the last deadline
+ *   (`progressBefore`) counts toward the oldest open deadline, which misses
+ *   `goal - progressBefore` steps; the later ones miss the whole goal.
+ * - Counters without a goal: one step or more before the last deadline meets the oldest
+ *   open deadline; the later ones (and all of them at 0 steps) are missed, one step each.
  * - Other tasks: every open deadline is missed, one step each.
  */
 const splitOutcomes = (
 	task: Task,
 	open: ReadonlyArray<OpenCycle>,
-	completed: moment.Moment | null,
+	{ completed, progressBefore }: { completed: moment.Moment | null; progressBefore: number },
 ): { met?: OpenCycle; missed: Array<{ cycle: OpenCycle; steps: number }> } => {
 	const counter = task.counter;
 	const goal = counter?.goal ?? 0;
-	const current = counter?.current ?? 0;
+	const current = progressBefore;
 	const oldest = open[open.length - 1];
 	const stepsPerDeadline = counter && goal ? goal : 1;
 
@@ -531,7 +562,15 @@ export const assessDeadline = (
 		return { status: "done", rows: [], reset: false };
 	}
 
-	const { met, missed } = splitOutcomes(task, open, completed);
+	// Counter steps made since the last deadline belong to the current cycle: they don't
+	// count toward past deadlines, and they stay on the counter when it is reset.
+	const stepsThisCycle =
+		task.counter && status !== "done"
+			? stepsSince(history, { taskBody: task.body, since: previous, price: priceOf(task, opts.settings) })
+			: 0;
+	const progressBefore = (task.counter?.current ?? 0) - stepsThisCycle;
+
+	const { met, missed } = splitOutcomes(task, open, { completed, progressBefore });
 	const rows: Array<LedgerEntry> = [];
 
 	if (met) {
@@ -558,13 +597,20 @@ export const assessDeadline = (
 		return { status, rows, reset: false };
 	}
 
-	const hasProgress = (task.counter?.current ?? 0) !== 0;
+	const effective = missed.length > 0 ? "missed" : status;
 
-	return {
-		status: missed.length > 0 ? "missed" : status,
-		rows,
-		reset: status !== "todo" || hasProgress,
-	};
+	// Without a counter, the status is left alone: `doing` may have been set this cycle.
+	if (!task.counter) {
+		return { status: effective, rows, reset: false };
+	}
+
+	// A counter keeps only this cycle's steps, and is `doing` if there are any.
+	const statusAfterReset: Status = stepsThisCycle !== 0 ? "doing" : "todo";
+	const shouldReset = task.counter.current !== stepsThisCycle || status !== statusAfterReset;
+
+	return shouldReset
+		? { status: effective, rows, reset: true, statusAfterReset, counterAfterReset: stepsThisCycle }
+		: { status: effective, rows, reset: false };
 };
 
 /** Effective status of a task in the current deadline cycle. */
@@ -583,16 +629,10 @@ export type AuditHistoryRow = {
 /** Writes a row to the history file; resolves `false` if it could not be written. */
 export type AddAuditHistoryRow = (row: AuditHistoryRow) => Promise<boolean>;
 
-export type AuditSettings = Partial<
-	Pick<GamifiedTasksSettings, "completedAtFormat" | "difficulties">
->;
+export type AuditSettings = AssessSettings;
 
 /** A penalty applied by `auditTasks`: `change` is negative. */
 export type DeadlinePenalty = { task: Task; count: number; change: number };
-
-/** Price of one completion (or one counter step) of a task: its difficulty's price, or 0. */
-export const priceOf = (task: Task, settings?: AuditSettings): number =>
-	settings?.difficulties?.find((d) => d.name === task.difficulty)?.price ?? 0;
 
 /**
  * Rows written by earlier audits in this session that the history passed in doesn't
@@ -617,15 +657,36 @@ export const resetAuditMemory = (): void => {
  * For tasks tagged `#penalty`, a missed row's change is
  * `-(price × steps)`. Returns the penalties applied, for notices.
  */
-export const auditTasks = async (
+export type AuditOptions = {
+	updateTask: (task: Task, newTask: Task, options?: { ignore: { bind: boolean } }) => Promise<unknown>;
+	addHistoryRow: AddAuditHistoryRow;
+	now?: moment.Moment;
+	settings?: AuditSettings;
+};
+
+/**
+ * Audits run one at a time, in the order they were requested. Writing a row reloads
+ * history, which re-runs the task list effect and requests another audit while the
+ * first is still writing; run concurrently, both could log (and charge) the same
+ * deadline. Queued, the later audit sees the earlier one's rows in `writtenRows`.
+ */
+let auditQueue: Promise<unknown> = Promise.resolve();
+
+export const auditTasks = (
 	tasks: ReadonlyArray<Task>,
 	history: ReadonlyArray<HistoryRow>,
-	opts: {
-		updateTask: (task: Task, newTask: Task, options?: { ignore: { bind: boolean } }) => Promise<unknown>;
-		addHistoryRow: AddAuditHistoryRow;
-		now?: moment.Moment;
-		settings?: AuditSettings;
-	},
+	opts: AuditOptions,
+): Promise<Array<DeadlinePenalty>> => {
+	const run = auditQueue.then(() => runAudit(tasks, history, opts));
+	auditQueue = run.catch(() => undefined);
+
+	return run;
+};
+
+const runAudit = async (
+	tasks: ReadonlyArray<Task>,
+	history: ReadonlyArray<HistoryRow>,
+	opts: AuditOptions,
 ): Promise<Array<DeadlinePenalty>> => {
 	const { updateTask, addHistoryRow, settings } = opts;
 	const now = opts.now ?? moment();
@@ -645,9 +706,10 @@ export const auditTasks = async (
 		const result = assessDeadline(task, [...history, ...writtenRows], { settings, now });
 
 		for (const entry of result.rows) {
+			// Rounded like the balance, so decimal prices (trivial is 0.1) don't write 0.30000000000000004.
 			const loss =
 				entry.type === DeadlineRowType.missed && task.penalty
-					? priceOf(task, settings) * (entry.steps ?? 0)
+					? Number((priceOf(task, settings) * (entry.steps ?? 0)).toFixed(2))
 					: 0;
 			// Dated now, like every other history row, so the file stays newest-first;
 			// the deadline a met/missed row closes is in its detail.
@@ -676,9 +738,9 @@ export const auditTasks = async (
 				task,
 				{
 					...task,
-					status: "todo",
+					status: result.statusAfterReset ?? "todo",
 					completedAt: undefined,
-					...(task.counter ? { counter: { ...task.counter, current: 0 } } : {}),
+					...(task.counter ? { counter: { ...task.counter, current: result.counterAfterReset ?? 0 } } : {}),
 				},
 				{ ignore: { bind: true } },
 			);

@@ -3,6 +3,7 @@ import type { HistoryRow } from '@hooks/useHistory';
 import dueMiddleware from '../src/core/middleware/due';
 import everyMiddleware from '../src/core/middleware/every';
 import penaltyMiddleware from '../src/core/middleware/penalty';
+import completedAtMiddleware from '../src/core/middleware/completedAt';
 import {
   assessDeadline,
   auditTasks,
@@ -18,13 +19,15 @@ import {
   parseSchedule,
   formatSchedule,
   resetAuditMemory,
+  DeadlinePenalty,
+  LedgerEntry,
 } from '../src/utils/deadline';
 import assert from 'node:assert';
 import { beforeEach, describe, it } from 'node:test';
 import { moment } from 'obsidian';
 
 const FMT = 'YYYY-MM-DD HH:mm';
-const at = (s: string) => moment(s, FMT);
+const at = (s: string): moment.Moment => moment(s, FMT);
 /** Wednesday 2026-12-02 12:00 local time. */
 const NOW = at('2026-12-02 12:00');
 /** The Friday deadline that passed before NOW. */
@@ -42,8 +45,8 @@ const task = (over: Partial<Task> = {}): Task => ({
   ...over,
 });
 
-const row = (type: DeadlineRowTypeValue, date: string, detail?: string, body = 'Task'): HistoryRow => ({
-  title: formatDeadlineRowTitle({ type, detail, taskBody: body }),
+const row = (type: DeadlineRowTypeValue, date: string, detail?: string): HistoryRow => ({
+  title: formatDeadlineRowTitle({ type, detail, taskBody: 'Task' }),
   change: 0,
   date,
 });
@@ -59,7 +62,7 @@ const stamp = (date: string, time: string): string => `✅ [[${date}|${date} | $
  * Ledger rows of an assessment as plain strings: `missed_deadline x2 @ <deadline>` for
  * met/missed rows, `deadline_tracked <schedule> @ <now>` for tracking rows.
  */
-const rowsOf = (t: Task, history: HistoryRow[], now = NOW): string[] =>
+const rowsOf = (t: Task, history: Array<HistoryRow>, now = NOW): Array<string> =>
   assessDeadline(t, history, { now }).rows.map((r) => {
     const detail = r.type === 'deadline_tracked' ? ` ${r.detail}` : (r.count ?? 1) > 1 ? ` x${r.count}` : '';
     return `${r.type}${detail} @ ${r.date.format(FMT)}`;
@@ -125,7 +128,7 @@ describe('middlewares', () => {
   });
 
   it('parse #penalty as a whole tag only', () => {
-    const p = (body: string) => penaltyMiddleware.parse(task({ body }), undefined as any);
+    const p = (body: string): Task => penaltyMiddleware.parse(task({ body }), undefined as any);
     assert.deepStrictEqual([p('Run #penalty #every/day').penalty, p('Run #penalty #every/day').body], [true, 'Run #every/day']);
     assert.deepStrictEqual([p('Run #penalty').penalty, p('Run #penalty').body], [true, 'Run']);
     for (const body of ['Run #penalty-free', 'Run #penalty/x', 'Run']) {
@@ -139,53 +142,59 @@ describe('middlewares', () => {
     assert.strictEqual(dueMiddleware.stringify(task({ due: 'end/1700' }), undefined as any), ' #due/end/1700');
     assert.strictEqual(dueMiddleware.stringify(task({ due: '' }), undefined as any), '');
   });
+
+  it('keep the completion stamp of a task that was already done', () => {
+    const done = task({ status: 'done', completedAt: stamp('2026-11-26', '18:00') });
+    assert.strictEqual(completedAtMiddleware.stringify(done, {} as any), ' ' + stamp('2026-11-26', '18:00'));
+    assert.strictEqual(completedAtMiddleware.stringify({ ...done, status: 'todo' }, {} as any), '');
+  });
 });
 
 describe('getDeadlineWindow', () => {
-  const win = (every: string, due: string | undefined, now: string, since?: string): string[] => {
+  const win = ([every, due]: [string, string?], now: string, since?: string): Array<string> => {
     const w = getDeadlineWindow(task({ every, due }), at(now), since ? at(since) : undefined)!;
     return [w.beforePrevious, w.previous, w.next].map((m) => m.format(FMT));
   };
 
   it('daily', () => {
-    assert.deepStrictEqual(win('day', undefined, '2026-12-02 12:00'), ['2026-11-30 23:59', '2026-12-01 23:59', '2026-12-02 23:59']);
-    assert.deepStrictEqual(win('day', '0900', '2026-12-02 12:00'), ['2026-12-01 09:00', '2026-12-02 09:00', '2026-12-03 09:00']);
+    assert.deepStrictEqual(win(['day', undefined], '2026-12-02 12:00'), ['2026-11-30 23:59', '2026-12-01 23:59', '2026-12-02 23:59']);
+    assert.deepStrictEqual(win(['day', '0900'], '2026-12-02 12:00'), ['2026-12-01 09:00', '2026-12-02 09:00', '2026-12-03 09:00']);
     // A deadline at exactly now counts as passed.
-    assert.deepStrictEqual(win('day', '0000', '2026-12-02 00:00'), ['2026-12-01 00:00', '2026-12-02 00:00', '2026-12-03 00:00']);
+    assert.deepStrictEqual(win(['day', '0000'], '2026-12-02 00:00'), ['2026-12-01 00:00', '2026-12-02 00:00', '2026-12-03 00:00']);
   });
 
   it('weekly, on a weekday or at the end of the week', () => {
-    assert.deepStrictEqual(win('week', 'sun', '2026-12-02 12:00'), ['2026-11-22 23:59', '2026-11-29 23:59', '2026-12-06 23:59']);
-    assert.deepStrictEqual(win('week', 'wed/1400', '2026-12-02 12:00'), ['2026-11-18 14:00', '2026-11-25 14:00', '2026-12-02 14:00']);
+    assert.deepStrictEqual(win(['week', 'sun'], '2026-12-02 12:00'), ['2026-11-22 23:59', '2026-11-29 23:59', '2026-12-06 23:59']);
+    assert.deepStrictEqual(win(['week', 'wed/1400'], '2026-12-02 12:00'), ['2026-11-18 14:00', '2026-11-25 14:00', '2026-12-02 14:00']);
     // No #due/: the end of the week (Saturday with the default `en` locale).
-    assert.deepStrictEqual(win('week', undefined, '2026-12-02 12:00'), ['2026-11-21 23:59', '2026-11-28 23:59', '2026-12-05 23:59']);
+    assert.deepStrictEqual(win(['week', undefined], '2026-12-02 12:00'), ['2026-11-21 23:59', '2026-11-28 23:59', '2026-12-05 23:59']);
   });
 
   it('monthly on a fixed day, moved to the last day in shorter months', () => {
-    assert.deepStrictEqual(win('month', '15', '2026-12-02 12:00'), ['2026-10-15 23:59', '2026-11-15 23:59', '2026-12-15 23:59']);
-    assert.deepStrictEqual(win('month', '31', '2026-03-10 12:00'), ['2026-01-31 23:59', '2026-02-28 23:59', '2026-03-31 23:59']);
-    assert.deepStrictEqual(win('month', '31', '2026-05-01 12:00'), ['2026-03-31 23:59', '2026-04-30 23:59', '2026-05-31 23:59']);
+    assert.deepStrictEqual(win(['month', '15'], '2026-12-02 12:00'), ['2026-10-15 23:59', '2026-11-15 23:59', '2026-12-15 23:59']);
+    assert.deepStrictEqual(win(['month', '31'], '2026-03-10 12:00'), ['2026-01-31 23:59', '2026-02-28 23:59', '2026-03-31 23:59']);
+    assert.deepStrictEqual(win(['month', '31'], '2026-05-01 12:00'), ['2026-03-31 23:59', '2026-04-30 23:59', '2026-05-31 23:59']);
   });
 
   it('monthly at the end of the month, across leap years and the turn of the year', () => {
-    assert.deepStrictEqual(win('month', 'end/1700', '2028-02-10 12:00'), ['2027-12-31 17:00', '2028-01-31 17:00', '2028-02-29 17:00']);
-    assert.deepStrictEqual(win('month', undefined, '2027-01-05 12:00'), ['2026-11-30 23:59', '2026-12-31 23:59', '2027-01-31 23:59']);
+    assert.deepStrictEqual(win(['month', 'end/1700'], '2028-02-10 12:00'), ['2027-12-31 17:00', '2028-01-31 17:00', '2028-02-29 17:00']);
+    assert.deepStrictEqual(win(['month', undefined], '2027-01-05 12:00'), ['2026-11-30 23:59', '2026-12-31 23:59', '2027-01-31 23:59']);
   });
 
   it('intervals count from the first deadline after tracking started', () => {
     // Every other Friday, tracked on Mon 11-16: Fridays 11-20, 12-04, 12-18, …
-    assert.deepStrictEqual(win('2week', 'fri', '2026-12-02 12:00', '2026-11-16 09:00'), ['2026-11-06 23:59', '2026-11-20 23:59', '2026-12-04 23:59']);
+    assert.deepStrictEqual(win(['2week', 'fri'], '2026-12-02 12:00', '2026-11-16 09:00'), ['2026-11-06 23:59', '2026-11-20 23:59', '2026-12-04 23:59']);
     // Tracked on Mon 11-23 instead: Fridays 11-27, 12-11, …
-    assert.deepStrictEqual(win('2week', 'fri', '2026-12-02 12:00', '2026-11-23 09:00'), ['2026-11-13 23:59', '2026-11-27 23:59', '2026-12-11 23:59']);
+    assert.deepStrictEqual(win(['2week', 'fri'], '2026-12-02 12:00', '2026-11-23 09:00'), ['2026-11-13 23:59', '2026-11-27 23:59', '2026-12-11 23:59']);
     // Quarterly at the end of the month, tracked in January: Jan, Apr, Jul, Oct, Jan …
-    assert.deepStrictEqual(win('3month', 'end', '2026-12-02 12:00', '2026-01-10 09:00'), ['2026-07-31 23:59', '2026-10-31 23:59', '2027-01-31 23:59']);
+    assert.deepStrictEqual(win(['3month', 'end'], '2026-12-02 12:00', '2026-01-10 09:00'), ['2026-07-31 23:59', '2026-10-31 23:59', '2027-01-31 23:59']);
     // Every 3 days at 09:00, far from the start of tracking: Jan 2 + 3k days (Dec 1 is Jan 2 + 333).
-    assert.deepStrictEqual(win('3day', '0900', '2026-12-02 12:00', '2026-01-01 10:00'), ['2026-11-28 09:00', '2026-12-01 09:00', '2026-12-04 09:00']);
+    assert.deepStrictEqual(win(['3day', '0900'], '2026-12-02 12:00', '2026-01-01 10:00'), ['2026-11-28 09:00', '2026-12-01 09:00', '2026-12-04 09:00']);
   });
 
   it('keeps the wall-clock time across daylight-saving changes', () => {
     for (const now of ['2026-03-08 12:00', '2026-03-29 12:00', '2026-10-25 12:00', '2026-11-01 12:00']) {
-      for (const m of win('day', '0900', now)) {
+      for (const m of win(['day', '0900'], now)) {
         assert.strictEqual(m.slice(11), '09:00', `${now}: ${m}`);
       }
     }
@@ -260,7 +269,7 @@ describe('assessDeadline', () => {
       row('deadline_tracked', '2026-10-01 09:00', 'week fri'),
       row('deadline_tracked', '2026-11-01 09:00', 'day'),
       ...TRACKED_FRI,
-      row('deadline_met', PREV_FRI, undefined, 'Other task'),
+      { ...row('deadline_met', PREV_FRI), title: formatDeadlineRowTitle({ type: 'deadline_met', taskBody: 'Other task' }) },
     ];
     assert.deepStrictEqual(rowsOf(task(), history), [`missed_deadline @ ${PREV_FRI}`]);
   });
@@ -270,7 +279,8 @@ describe('assessDeadline', () => {
     assert.strictEqual(r.status, 'missed');
     assert.strictEqual(r.reset, false);
     assert.deepStrictEqual(rowsOf(task(), TRACKED_FRI), [`missed_deadline @ ${PREV_FRI}`]);
-    assert.strictEqual(assessDeadline(task({ status: 'doing' }), TRACKED_FRI, { now: NOW }).reset, true);
+    // Without a counter, a missed `doing` task keeps its status: only the ledger changes.
+    assert.strictEqual(assessDeadline(task({ status: 'doing' }), TRACKED_FRI, { now: NOW }).reset, false);
   });
 
   it('treats #every/ without #due/ as due at the end of each period', () => {
@@ -368,7 +378,7 @@ describe('assessDeadline', () => {
 
 describe('counter tasks', () => {
   const daily = (over: Partial<Task>): Task => task({ every: 'day', due: undefined, ...over });
-  const missedRow = (t: Task) => assessDeadline(t, TRACKED_DAILY, { now: NOW }).rows.find((r) => r.type === 'missed_deadline');
+  const missedRow = (t: Task): LedgerEntry | undefined => assessDeadline(t, TRACKED_DAILY, { now: NOW }).rows.find((r) => r.type === 'missed_deadline');
 
   it('with a goal: progress counts toward the oldest deadline, later ones miss the whole goal', () => {
     const missed = missedRow(daily({ status: 'doing', counter: { current: 6, goal: 10 } }))!;
@@ -398,6 +408,40 @@ describe('counter tasks', () => {
     assert.strictEqual(r.reset, true);
   });
 
+  describe('steps made after the latest deadline', () => {
+    const price = { difficulties: [{ name: 'easy', price: 4 }] };
+    /** Two steps (+4 each) logged this morning, after the 12-01 deadline. */
+    const stepsToday = [
+      { title: 'Task', change: 4, date: '2026-12-02 10:00' },
+      { title: 'Task', change: 4, date: '2026-12-02 11:00' },
+    ];
+    /** One step logged before the 12-01 deadline: it belongs to an open deadline. */
+    const stepYesterday = { title: 'Task', change: 4, date: '2026-12-01 20:00' };
+    const history = [...stepsToday, stepYesterday, ...TRACKED_DAILY];
+    const counter = daily({ status: 'doing', difficulty: 'easy', counter: { current: 7, goal: 10 } });
+
+    it('do not count toward the open deadlines', () => {
+      const r = assessDeadline(counter, history, { now: NOW, settings: price });
+      // 7 - 2 = 5 steps toward the oldest deadline.
+      assert.strictEqual(r.rows.find((x) => x.type === 'missed_deadline')!.steps, 5 + 30);
+    });
+
+    it('are kept after the reset', () => {
+      const r = assessDeadline(counter, history, { now: NOW, settings: price });
+      assert.deepStrictEqual([r.reset, r.statusAfterReset, r.counterAfterReset], [true, 'doing', 2]);
+    });
+
+    it('are ignored without a difficulty, as there are no step rows to read', () => {
+      const r = assessDeadline({ ...counter, difficulty: undefined }, history, { now: NOW, settings: price });
+      assert.deepStrictEqual([r.statusAfterReset, r.counterAfterReset], ['todo', 0]);
+    });
+
+    it('need no reset when the counter only holds them', () => {
+      const r = assessDeadline({ ...counter, counter: { current: 2, goal: 10 } }, history, { now: NOW, settings: price });
+      assert.strictEqual(r.reset, false);
+    });
+  });
+
   it('a completed counter uses its completion time; other deadlines miss the whole goal', () => {
     const t = daily({ status: 'done', counter: { current: 10, goal: 10 }, completedAt: stamp('2026-11-29', '10:00') });
     const r = assessDeadline(t, TRACKED_DAILY, { now: NOW });
@@ -412,10 +456,13 @@ describe('auditTasks', () => {
   /** A 4-point task tagged `#penalty`. */
   const strict = { difficulty: 'easy', penalty: true };
 
-  const run = async (t: Task, history: HistoryRow[], s: object = settings, canWrite = true) => {
-    const rows: AuditHistoryRow[] = [];
-    const updates: Task[] = [];
-    const updateOptions: unknown[] = [];
+  type RunOptions = { settings?: object; canWrite?: boolean };
+  type RunResult = { rows: Array<AuditHistoryRow>; updates: Array<Task>; updateOptions: Array<unknown>; penalties: Array<DeadlinePenalty> };
+
+  const run = async (t: Task, history: Array<HistoryRow>, { settings: s = settings, canWrite = true }: RunOptions = {}): Promise<RunResult> => {
+    const rows: Array<AuditHistoryRow> = [];
+    const updates: Array<Task> = [];
+    const updateOptions: Array<unknown> = [];
     const penalties = await auditTasks([t], history, {
       now: NOW,
       settings: s,
@@ -432,8 +479,8 @@ describe('auditTasks', () => {
   const MISSED_PREV_FRI = `[missed_deadline due ${PREV_FRI}] Task`;
 
   it('logs once, even if history has not been reloaded', async () => {
-    const first = await run(task(), TRACKED_FRI, {});
-    const second = await run(task(), TRACKED_FRI, {});
+    const first = await run(task(), TRACKED_FRI, { settings: {} });
+    const second = await run(task(), TRACKED_FRI, { settings: {} });
     assert.deepStrictEqual(first.rows, [{ title: MISSED_PREV_FRI, change: 0, date: '2026-12-02 12:00' }]);
     assert.strictEqual(second.rows.length, 0);
   });
@@ -492,16 +539,16 @@ describe('auditTasks', () => {
   });
 
   it('reads the deadline from the title of rows it wrote', async () => {
-    const first = await run(task(), TRACKED_FRI, {});
+    const first = await run(task(), TRACKED_FRI, { settings: {} });
     resetAuditMemory();
     // History reloaded: the row is dated NOW, but closes the PREV_FRI deadline.
-    const second = await run(task(), [...TRACKED_FRI, ...first.rows.map((r) => ({ ...r, date: r.date! }))], {});
+    const second = await run(task(), [...TRACKED_FRI, ...first.rows.map((r) => ({ ...r, date: r.date! }))], { settings: {} });
     assert.strictEqual(second.rows.length, 0);
     assert.strictEqual(getEffectiveStatus(task(), [...TRACKED_FRI, { title: MISSED_PREV_FRI, change: 0, date: '2026-12-02 12:00' }], { now: NOW }), 'todo');
   });
 
   it('stops, and remembers nothing, when history cannot be written', async () => {
-    const failed = await run(task({ ...strict, status: 'doing' }), TRACKED_FRI, settings, false);
+    const failed = await run(task({ ...strict, status: 'doing' }), TRACKED_FRI, { canWrite: false });
     assert.deepStrictEqual([failed.rows.length, failed.updates.length, failed.penalties.length], [0, 0, 0]);
     // Once history is available, the deadline is still open and gets logged.
     const retried = await run(task({ ...strict, status: 'doing' }), TRACKED_FRI);
@@ -509,12 +556,42 @@ describe('auditTasks', () => {
   });
 
   it('forgets written rows once the history contains them', async () => {
-    const first = await run(task(), TRACKED_FRI, {});
+    const first = await run(task(), TRACKED_FRI, { settings: {} });
     const written = first.rows.map((r) => ({ ...r, date: r.date! }));
     // The reloaded history shows the row: nothing more to log.
-    assert.strictEqual((await run(task(), [...TRACKED_FRI, ...written], {})).rows.length, 0);
+    assert.strictEqual((await run(task(), [...TRACKED_FRI, ...written], { settings: {} })).rows.length, 0);
     // The user then deletes it from the file: the deadline is logged again.
-    assert.deepStrictEqual((await run(task(), TRACKED_FRI, {})).rows.map((r) => r.title), [MISSED_PREV_FRI]);
+    assert.deepStrictEqual((await run(task(), TRACKED_FRI, { settings: {} })).rows.map((r) => r.title), [MISSED_PREV_FRI]);
+  });
+
+  it('rounds the amount to cents', async () => {
+    const t = task({ every: 'day', due: undefined, difficulty: 'trivial', penalty: true, counter: { current: 0 } });
+    const { rows } = await run(t, [...TRACKED_DAILY, row('missed_deadline', '2026-11-28 23:59')], {
+      settings: { difficulties: [{ name: 'trivial', price: 0.1 }] },
+    });
+    // 0.1 × 3 is 0.30000000000000004 in floating point.
+    assert.strictEqual(rows[0].change, -0.3);
+  });
+
+  it('logs once when two audits start at the same time', async () => {
+    const rows: Array<AuditHistoryRow> = [];
+    const opts = {
+      now: NOW,
+      settings: {},
+      addHistoryRow: async (r: AuditHistoryRow): Promise<boolean> => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        rows.push(r);
+        return true;
+      },
+      updateTask: async (): Promise<void> => undefined,
+    };
+    await Promise.all([auditTasks([task()], TRACKED_FRI, opts), auditTasks([task()], TRACKED_FRI, opts)]);
+    assert.deepStrictEqual(rows.map((r) => r.title), [MISSED_PREV_FRI]);
+  });
+
+  it('keeps a missed doing task as it is when it has no counter', async () => {
+    const { rows, updates } = await run(task({ status: 'doing' }), TRACKED_FRI, { settings: {} });
+    assert.deepStrictEqual([rows.map((r) => r.title), updates.length], [[MISSED_PREV_FRI], 0]);
   });
 
   it('leaves YAML bindings alone when resetting', async () => {
