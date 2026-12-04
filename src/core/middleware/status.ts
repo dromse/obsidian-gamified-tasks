@@ -21,15 +21,12 @@ const parse = (task: Task): Task => {
 };
 
 const stringify = (task: Task): string => {
-	if (task.status === 'archive') {
-		return `- ${StatusMarkdown[task.status]}`
+	const status = task.status || 'todo';
+	if (status === 'archive') {
+		return `- ${StatusMarkdown[status]}`
 	}
 
-	if (task.status) {
-		return `- [${StatusMarkdown[task.status]}]`
-	}
-
-	return ""
+	return `- [${StatusMarkdown[status]}]`
 }
 
 export default { parse, stringify } as Middleware;
