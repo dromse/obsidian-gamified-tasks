@@ -1,19 +1,28 @@
 import { useApp } from "@hooks/useApp";
 import { useSettings } from "@hooks/useSettings";
-import { isDigitString } from "@utils/check";
 import { getCurrentDateWithTime } from "@utils/date";
 import { appendStartAndIgnoreFrontmatter, getFileLines } from "@utils/file";
 import { TFile } from "obsidian";
 import { useEffect, useState } from "react";
 import { ParseState } from "@hooks/types";
+import { DeadlineRowTypeValue, parseDeadlineRowTitle } from "@utils/deadline";
 
 export type HistoryRow = {
+	/** Title as written in the file, including any `[type] ` prefix. */
 	title: string;
 	change: number;
 	date: string;
+	/** Deadline ledger row type (`deadline_tracked`, `deadline_met`, `missed_deadline`), if any. */
+	type?: DeadlineRowTypeValue;
+	/** Deadline ledger rows: schedule (`deadline_tracked`) or `xN` count (`missed_deadline`). */
+	detail?: string;
+	/** For deadline ledger rows: the body of the task the row is about. */
+	taskBody?: string;
 };
 
 export type AddHistoryRowType = {
+	/** Row date in `YYYY-MM-DD HH:mm`; defaults to now. */
+	date?: string;
 	change: number;
 	title: string;
 };
@@ -22,7 +31,8 @@ export type UseHistoryReturn = {
 	historyRows: Array<HistoryRow>;
 	balance: number;
 	isHistoryParsed: ParseState;
-	addHistoryRow: (newRow: AddHistoryRowType) => Promise<void>;
+	/** Resolves `false` if the history file isn't loaded (nothing is written). */
+	addHistoryRow: (newRow: AddHistoryRowType) => Promise<boolean>;
 };
 
 /** Hook for interacting with history list */
@@ -49,15 +59,21 @@ export default function useHistory(): UseHistoryReturn {
 	async function addHistoryRow({
 		change,
 		title,
-	}: AddHistoryRowType): Promise<void> {
-		const rowStr = `${change} | ${title} | ${getCurrentDateWithTime()}\n`;
+		date,
+	}: AddHistoryRowType): Promise<boolean> {
+		const rowDate = date ?? getCurrentDateWithTime();
+		const rowStr = `${change} | ${title} | ${rowDate}\n`;
 
-		if (historyFile) {
-			await vault.process(historyFile, (data) =>
-				appendStartAndIgnoreFrontmatter(data, rowStr),
-			);
-			setIsHistoryParsed("parsing");
+		if (!historyFile) {
+			return false;
 		}
+
+		await vault.process(historyFile, (data) =>
+			appendStartAndIgnoreFrontmatter(data, rowStr),
+		);
+		setIsHistoryParsed("parsing");
+
+		return true;
 	}
 
 	async function fetchHistory(): Promise<void> {
@@ -92,20 +108,20 @@ export default function useHistory(): UseHistoryReturn {
 /** Calculate balance based on history rows and fixed number to 0.00 */
 function calcBalance(history: Array<HistoryRow>): number {
 	return Number(
-		history.reduce((acc, row) => (acc += row.change), 0).toFixed(2),
+		history.reduce((acc, row) => acc += row.change, 0).toFixed(2),
 	);
 }
 
 /**
  * Parse history from string which represents full file content
- * @param {string} content - full content with `'\n'` delimeters.
+ * @param {string} content - full content with `\n` delimeters.
  *
  * @example
  * Parse
  * - Line in file: +1 | do a push up | 2024-01-01 12:00 -> { title: 'do a push up', change: 1, date: "2024-01-01 12:00" }
+ * - Line in file: -1 | [missed_deadline] Task | 2024-01-01 12:00 -> { title: '[missed_deadline] Task', change: -1, date: "2024-01-01 12:00" }
  */
 export function parseHistory(content: string): Array<HistoryRow> {
-    // Example line: +1 | do a push up | 2024-01-01 12:00
     // Regex: ^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$
     const regex = /^([+-]?\d+(?:\.\d+)?)\s*\|\s*(.*?)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/;
     const lines = getFileLines(content);
@@ -113,10 +129,12 @@ export function parseHistory(content: string): Array<HistoryRow> {
     for (const line of lines) {
         const match = line.match(regex);
         if (match) {
+            const deadlineRow = parseDeadlineRowTitle(match[2]);
             history.push({
                 change: Number(match[1]),
                 title: match[2],
                 date: match[3],
+                ...(deadlineRow ?? {}),
             });
         }
     }

@@ -4,6 +4,8 @@ import { default as counter } from "./counter";
 import { default as difficulty } from "./difficulty";
 import { default as indention } from "./indention";
 import { default as every } from "./every";
+import { default as due } from "./due";
+import { default as penalty } from "./penalty";
 import { default as status } from "./status";
 import { default as bind } from "./bind";
 import { default as condition } from "./condition";
@@ -13,8 +15,10 @@ export {
 	completedAt,
 	counter,
 	difficulty,
-	every,
 	indention,
+	every,
+	due,
+	penalty,
 	status,
 	bind,
 	condition

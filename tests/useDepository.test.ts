@@ -33,11 +33,13 @@ describe("Depository", () => {
 			const addHistoryRow = async ({
 				title,
 				change,
-			}: AddHistoryRowType): Promise<void> => {
+			}: AddHistoryRowType): Promise<boolean> => {
 				setHistory((prev) => [
 					...prev,
 					{ title, change, date: moment().format(DATE_FORMAT) },
 				]);
+
+				return true;
 			};
 
 			return { historyRows: history, balance, isHistoryParsed, addHistoryRow };
@@ -205,11 +207,13 @@ describe("Depository", () => {
 			const addHistoryRow = async ({
 				title,
 				change,
-			}: AddHistoryRowType): Promise<void> => {
+			}: AddHistoryRowType): Promise<boolean> => {
 				setHistory((prev) => [
 					...prev,
 					{ title, change, date: moment().format(DATE_FORMAT) },
 				]);
+
+				return true;
 			};
 
 			return { historyRows: history, balance, isHistoryParsed, addHistoryRow };

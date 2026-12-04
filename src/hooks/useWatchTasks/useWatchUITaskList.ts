@@ -17,8 +17,10 @@ import {
 	filterBySuccessCondition
 } from "@utils/filter";
 import { sortBy } from "@utils/sort";
-import { TFile } from "obsidian";
+import { Notice, TFile } from "obsidian";
 import React from "react";
+import { auditTasks } from "@utils/deadline";
+import { formatCoins } from "@utils/string";
 
 type Result = {
 	tasks: Array<Task>;
@@ -34,18 +36,32 @@ export default function useWatchUITaskList(): Result {
 	const sorting = useSorting();
 	const filters = useFilters();
 	const settings = useSettings()!;
-	const { historyRows } = useHistory();
+	const { historyRows, addHistoryRow, isHistoryParsed } = useHistory();
 
 	const { workspace } = useApp()!;
-	const { resetRecurringTask } = useEditTasks();
+	const { updateTask } = useEditTasks();
 
 	const forceUpdateUITaskList = (): void => setShouldUpdateUI(prev=>!prev)
 
-	function getTodayTasks(tasks: ReadonlyArray<Task>): Array<Task> {
-		const toShowTodayTasks = tasks.filter(byToday(historyRows));
-		toShowTodayTasks.map((task) => resetRecurringTask(task));
+	async function getTodayTasks(tasks: ReadonlyArray<Task>): Promise<Array<Task>> {
+		// Audit only against the loaded history: before that, every task would look new.
+		// The effect re-runs when `isHistoryParsed` changes, so the audit happens once it's loaded.
+		if (isHistoryParsed === "parsed") {
+			// Every repeating task outside ignored folders (not only visible ones), so late
+			// completions are logged too. Ignored folders (e.g. templates) are never audited.
+			const penalties = await auditTasks(tasks.filter(byIgnore(settings)), historyRows, {
+				updateTask,
+				addHistoryRow,
+				settings,
+			});
 
-		return toShowTodayTasks;
+			for (const { task, count, change } of penalties) {
+				const deadlines = count > 1 ? `${count} missed deadlines` : "Missed deadline";
+				new Notice(`${deadlines}: '${task.body}'. You lost: ${formatCoins(-change)}`);
+			}
+		}
+
+		return tasks.filter(byToday(historyRows, settings));
 	}
 
 	const filterAndSortTasks = (tasks: ReadonlyArray<Task>): Array<Task> => {
@@ -101,35 +117,42 @@ export default function useWatchUITaskList(): Result {
 	 */
 	function watchUITaskList(): void {
 		React.useEffect(() => {
-			const tasksJSON = sessionStorage.getItem(
-				GamifiedTasksConstants.sessionTasks,
-			);
-
-			if (tasksJSON) {
-				const tasksInVanilla: Array<Task> = JSON.parse(tasksJSON);
-
-				if (filters.recur.value) {
-					const allRecurringTasks = tasksInVanilla.filter(byRecurrance);
-					const todayTasks = getTodayTasks(allRecurringTasks);
-					const filteredList = filterAndSortTasks(todayTasks);
-
-					setTasks(filteredList);
-				} else if (filters?.showByCondition.value) {
-					filterBySuccessCondition(tasksInVanilla).then(
-						(tasksBySuccessCondition) => {
-							const filteredTasks = filterAndSortTasks(
-								tasksBySuccessCondition,
-							);
-
-							setTasks(filteredTasks);
-						},
-					);
-				} else {
-					const filteredList = filterAndSortTasks(tasksInVanilla);
-
-					setTasks(filteredList);
+			// A newer run of this effect replaces this one: drop its results if they arrive late.
+			let isStale = false;
+			const showTasks = (list: Array<Task>): void => {
+				if (!isStale) {
+					setTasks(list);
 				}
-			}
+			};
+
+			const loadTasks = async (): Promise<void> => {
+				const tasksJSON = sessionStorage.getItem(
+					GamifiedTasksConstants.sessionTasks,
+				);
+
+				if (tasksJSON) {
+					const tasksInVanilla: Array<Task> = JSON.parse(tasksJSON);
+
+					if (filters.recur.value) {
+						const allRecurringTasks = tasksInVanilla.filter(byRecurrance);
+						const todayTasks = await getTodayTasks(allRecurringTasks);
+						const filteredList = filterAndSortTasks(todayTasks);
+
+						showTasks(filteredList);
+					} else if (filters?.showByCondition.value) {
+						const tasksBySuccessCondition = await filterBySuccessCondition(tasksInVanilla);
+						const filteredList = filterAndSortTasks(tasksBySuccessCondition);
+
+						showTasks(filteredList);
+					} else {
+						const filteredList = filterAndSortTasks(tasksInVanilla);
+
+						showTasks(filteredList);
+					}
+				}
+			};
+
+			loadTasks();
 
 			const handleActiveFile = (): void => {
 				const tFile = workspace.getActiveFile();
@@ -137,12 +160,16 @@ export default function useWatchUITaskList(): Result {
 			};
 
 			workspace.on("active-leaf-change", handleActiveFile);
-			return (): void => workspace.off("active-leaf-change", handleActiveFile);
+			return (): void => {
+				isStale = true;
+				workspace.off("active-leaf-change", handleActiveFile);
+			};
 		}, [
 			...Object.values(filters).map(({ value }) => value),
 			...Object.values(sorting).map(({ value }) => value),
 			activeFile,
-			shouldUpdateUI
+			shouldUpdateUI,
+			isHistoryParsed,
 		]);
 	}
 

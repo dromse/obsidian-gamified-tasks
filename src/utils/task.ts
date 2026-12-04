@@ -6,7 +6,7 @@ import { App, Notice, Vault } from "obsidian";
 import { isOutOfScope } from "./check";
 import { getDailyNotePath } from "./file";
 import { logger } from "./logger";
-import { formatCoins } from "./string";
+import { formatCoins } from "@utils/string";
 
 /** Parse all occurance of task line in `file` content and then returns task list */
 export function parseTasksFromFile(file: RawFile): Array<Task> {
@@ -37,10 +37,10 @@ export function parseTasksFromFile(file: RawFile): Array<Task> {
  * @returns {Task[]} all tasks in files
  *
  * @example
- * const files = [{ tFile: {...}: TFile, content: ['- [ ] one simple task'] }]
+ * const files = [{ tFile: {...}, content: ['- [ ] one simple task'] }, { tFile: {...}, content: ['- [ ] two simple task'] }]
  *
- * const tasks = parseTasks(files)
- * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }]
+ * parseTasks(files)
+ * -> [{ tFile: {...}, completed: false, lineNumber: 0, lineContent: '- [ ] one simple task', body: '- [ ] one simple task' }, { tFile: {...}, completed: false, lineNumber: 1, lineContent: '- [ ] two simple task', body: '- [ ] two simple task' }]
  */
 export function parseTasks(files: Array<RawFile>): Array<Task> {
     const tasks = files.reduce(
@@ -74,9 +74,13 @@ export const updateCounter = async (
         return;
     }
 
+    const newStatus = goal && newCurrent === goal ? "done" : "doing";
+
     await updateTask(task, {
         ...task,
-        status: goal && newCurrent === goal ? "done" : "doing",
+        status: newStatus,
+        // Reaching the goal is a new completion: stamp it now.
+        ...(newStatus === "done" && task.status !== "done" ? { completedAt: undefined } : {}),
         counter: { current: newCurrent, goal },
     });
 
@@ -157,7 +161,10 @@ export async function updateStatus(
     const { task, payload, updateTask, addHistoryRow, settings } = props;
     const { status } = payload;
 
-    await updateTask(task, { ...task, status });
+    // A task that becomes done is stamped now; one that was already done keeps its stamp.
+    const isNewCompletion = status === "done" && task.status !== "done";
+
+    await updateTask(task, { ...task, status, ...(isNewCompletion ? { completedAt: undefined } : {}) });
 
     const isNewStatusDone = status === "done";
 
@@ -263,28 +270,28 @@ export async function operateYAMLBinding(
 }
 
 export const executeCondition = async (task: Task): Promise<boolean> => {
-    if (task.condition) {
-        // Ignore caching of module by browser.
-        const timestamp = new Date().getTime();
+	if (task.condition) {
+		// Ignore caching of module by browser.
+		const timestamp = new Date().getTime();
 
-        const pathToModule = task.condition.file + `?t=${timestamp}`;
+		const pathToModule = task.condition.file + `?t=${timestamp}`;
 
-        try {
-            const result = await (
-                await import(pathToModule)
-            ).default(task.condition.arg);
+		try {
+			const result = await (
+				await import(pathToModule)
+			).default(task.condition.arg);
 
-            return result;
-        } catch (err) {
-            const msg =
-                "Error while execute script: " + task.condition.name + ".js";
-            new Notice(msg);
+			return result;
+		} catch (err) {
+			const msg =
+				"Error while execute script: " + task.condition.name + ".js";
+			new Notice(msg);
 
-            logger(msg + "\n" + err);
+			logger(msg + "\n" + err);
 
-            return false;
-        }
-    }
+			return false;
+		}
+	}
 
-    return false;
+	return false;
 };
